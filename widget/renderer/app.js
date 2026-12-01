@@ -76,6 +76,37 @@ async function api(path, body) {
   return data;
 }
 
+async function apiUploadFile(path, file, extraHeaders = {}) {
+  const base = ui.settings.serverUrl.replace(/\/+$/, "");
+  let res;
+  try {
+    res = await fetch(base + path, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${ui.settings.token}`,
+        "Content-Type": file.type || "application/octet-stream",
+        ...(ui.update && ui.update.current ? { "X-App-Version": ui.update.current } : {}),
+        ...extraHeaders,
+      },
+      body: file,
+    });
+  } catch {
+    throw new Error("Tidak bisa menghubungi server. Cek internet lalu coba lagi.");
+  }
+  const data = await res.json().catch(() => null);
+  if (!data) {
+    if (res.status === 413) throw new Error("Ukuran file terlalu besar (maksimal 20 MB).");
+    if (res.status === 429) throw limitError();
+    throw new Error(`Upload gagal (HTTP ${res.status}).`);
+  }
+  if (res.status === 401 && ui.settings.token) {
+    await logout("Sesi habis atau akun diubah Ray. Login lagi.");
+    throw new Error("Sesi habis. Login lagi.");
+  }
+  if (!res.ok || data.ok === false) throw new Error(data.error || `Upload gagal (HTTP ${res.status}).`);
+  return data;
+}
+
 // Batas gratis Cloudflare reset jam 00.00 UTC (07.00 WIB). Sampai saat itu widget berhenti mengirim request.
 function limitError() {
   const now = new Date();
@@ -146,8 +177,9 @@ async function checkNewRequests(requests, { silent = false } = {}) {
 
 // ---------- Render ----------
 function render() {
+  gameStop();
   applyTheme();
-  if (!isFull() && ["home", "ig", "feed", "team", "profile", "post", "kpi", "health", "setup", "notes"].includes(ui.tab)) ui.tab = "request";
+  if (!isFull() && ["home", "ig", "feed", "team", "profile", "post", "kpi", "health", "setup", "notes", "games"].includes(ui.tab)) ui.tab = "request";
   if (!isLead() && ["health", "setup", "notes"].includes(ui.tab)) ui.tab = isFull() ? "home" : "request";
   if (isFull() && isLead() && ui.tab === "input") ui.tab = "home";
   renderBar();
@@ -168,6 +200,9 @@ function render() {
   } else if (ui.tab === "home") {
     view.innerHTML = homeView();
     bindHome();
+  } else if (ui.tab === "games" && isFull()) {
+    view.innerHTML = gamesView();
+    bindGames();
   } else if (ui.tab === "kpi" && isFull()) {
     view.innerHTML = kpiView();
     bindKpi();
@@ -292,14 +327,73 @@ const statusPill = (r) =>
     ? '<span class="pill hold">Pending</span>'
     : !r.approved
     ? '<span class="pill wait">Belum diputuskan</span>'
+    : r.status === "progress"
+    ? '<span class="pill prog">Progress</span>'
     : r.status === "pending"
     ? '<span class="pill pending">Pending</span>'
     : '<span class="pill new">Baru</span>';
 
+const REQ_FILE_MAX = 20 * 1024 * 1024;
+function fmtBytes(n) {
+  if (!n || n < 1024) return `${n || 0} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+function clearOutPreview(f) {
+  if (f && f.outPreviewUrl) {
+    try { URL.revokeObjectURL(f.outPreviewUrl); } catch {}
+    f.outPreviewUrl = "";
+  }
+}
+function reqDoneBoxHtml(f, full) {
+  const mode = f.outMode === "file" ? "file" : "link";
+  const wrap = full ? "req-act-box" : "section";
+  const head = full ? "<h3>Selesaikan request</h3>" : "<h2>Selesaikan request</h2>";
+  const toggle = `<div class="seg req-out-seg" role="tablist" aria-label="Bentuk output">
+    <button type="button" data-outmode="link" aria-pressed="${mode === "link"}">Tempel link</button>
+    <button type="button" data-outmode="file" aria-pressed="${mode === "file"}">Upload file</button>
+  </div>`;
+  let body = "";
+  if (mode === "link") {
+    body = `<label for="outLink">Link output (Canva, Drive, dll)</label>
+      <input type="url" id="outLink" placeholder="https://" value="${esc(f.outLink || "")}">`;
+  } else {
+    const file = f.outFile;
+    const ext = file && file.name.includes(".") ? file.name.split(".").pop().toUpperCase().slice(0, 6) : "FILE";
+    body = `<input type="file" id="reqOutFile" class="sr-only">
+      ${file
+        ? `<div class="req-file-card">
+            ${f.outPreviewUrl ? `<img class="req-file-thumb" src="${esc(f.outPreviewUrl)}" alt="Pratinjau file">` : `<span class="req-file-badge">${esc(ext)}</span>`}
+            <div class="req-file-meta"><b>${esc(file.name)}</b><small>${esc(fmtBytes(file.size))}</small></div>
+            <div class="req-file-acts">
+              <label for="reqOutFile" class="linklike">Ganti</label>
+              <button type="button" class="linklike" data-act="clearOutFile">Hapus</button>
+            </div>
+          </div>`
+        : `<label for="reqOutFile" class="req-drop" id="reqDrop">
+            <b>Seret file ke sini atau klik untuk memilih</b>
+            <small>Maksimal 20 MB (gambar, PDF, ZIP, dokumen). File lebih besar bisa pakai tab Tempel link.</small>
+          </label>`}`;
+  }
+  const confirmTxt = mode === "file"
+    ? `File "${esc((f.outFile && f.outFile.name) || "")}" akan di-upload, linknya masuk ke kolom Output, dan PROGRESS diubah jadi DONE. Lanjut?`
+    : "Link masuk ke kolom Output dan PROGRESS di sheet diubah jadi DONE. Lanjut?";
+  const btnTxt = f.busy ? (mode === "file" ? "Mengunggah…" : "Menyimpan…") : (mode === "file" ? "Ya, upload & selesai" : "Ya, tandai selesai");
+  return `<div class="${wrap}">
+    ${head}
+    ${toggle}
+    ${body}
+    ${f.confirm
+      ? `<p class="msg info">${confirmTxt}</p>
+         <div class="row2"><button type="button" class="btn secondary" data-act="cancelDone">Batal</button><button type="button" class="btn" data-act="doDone" ${f.busy ? "disabled" : ""}>${btnTxt}</button></div>`
+      : `<button type="button" class="btn req-done-btn" data-act="askDone">${mode === "file" ? "Upload & tandai selesai" : "Tandai selesai"}</button>`}
+  </div>`;
+}
+
 function stateBlock() {
   if (ui.error) {
     const limited = ui.limitedUntil && Date.now() < ui.limitedUntil;
-    return `<div class="pad"><p class="msg err" role="alert">${esc(ui.error)}</p>${limited ? "" : `<button class="btn secondary" data-act="retry">Coba lagi</button>`}</div>`;
+    return `<div class="pad"><p class="msg err" role="alert">${esc(ui.error)}</p><div class="state-actions">${limited ? "" : `<button type="button" class="btn secondary" data-act="retry">Coba lagi</button>`}<button type="button" class="btn secondary" data-act="openGames">Main game offline</button></div></div>`;
   }
   if (!ui.data) return `<p class="empty">Memuat data…</p>`;
   if (!ui.data.configured)
@@ -354,26 +448,15 @@ function detailView() {
     isLead() && r.status !== "done"
       ? `<div class="section">
         <h2>Keputusan Ray</h2>
-        <p class="hint">Hanya Approve yang membuat request muncul di widget tim. Pending dan Reject tetap bisa diubah kapan saja.</p>
+        <p class="hint">Hanya Approve yang membuat request muncul di widget tim dan otomatis mengubah status PROGRESS di Lark jadi PROGRESS.</p>
         <div class="seg decide" role="group" aria-label="Keputusan">
           ${["APPROVE", "PENDING", "REJECT"].map((d) => `<button data-decide="${d}" aria-pressed="${r.decision === d}">${d === "APPROVE" ? "Approve" : d === "PENDING" ? "Pending" : "Reject"}</button>`).join("")}
         </div>
-        ${f.decide ? `<p class="msg info">Kolom G (Remark Creative) diubah jadi ${esc(f.decide)}${f.decide === "APPROVE" ? " dan request muncul di widget tim" : r.approved ? " dan request hilang dari widget tim" : ""}. Lanjut?</p>
+        ${f.decide ? `<p class="msg info">Kolom G (Remark Creative) diubah jadi ${esc(f.decide)}${f.decide === "APPROVE" ? ", kolom H (PROGRESS) jadi PROGRESS, dan request muncul di widget tim" : r.approved ? " dan request hilang dari widget tim" : ""}. Lanjut?</p>
           <div class="row2"><button class="btn secondary" data-act="cancelDecide">Batal</button><button class="btn" data-act="doDecide" ${f.busy ? "disabled" : ""}>${f.busy ? "Menyimpan…" : "Ya, simpan"}</button></div>` : ""}
       </div>`
       : "";
-  if (r.status !== "done" && !r.approved) {
-    action = "";
-  } else if (r.status !== "done") {
-    action = `<div class="section">
-        <h2>Selesaikan request</h2>
-        <label for="outLink">Link output (Canva, Drive, dll)</label>
-        <input type="url" id="outLink" placeholder="https://" value="${esc(f.outLink || "")}">
-        ${f.confirm ? `<p class="msg info">Link masuk ke kolom Output dan PROGRESS di sheet diubah jadi DONE. Lanjut?</p>
-          <div class="row2"><button class="btn secondary" data-act="cancelDone">Batal</button><button class="btn" data-act="doDone" ${f.busy ? "disabled" : ""}>${f.busy ? "Menyimpan…" : "Ya, tandai selesai"}</button></div>`
-        : `<button class="btn" data-act="askDone">Tandai selesai</button>`}
-      </div>`;
-  }
+  if (r.status !== "done" && r.approved) action = reqDoneBoxHtml(f, false);
   return `<div class="pad">
     <button class="back" data-act="back">← Kembali</button>
     <p class="detail-info">${esc(r.info)}</p>
@@ -396,16 +479,75 @@ function bindDetail() {
   const r = visibleRequests().find((x) => x.id === ui.openId);
   const link = $("outLink");
   if (link) link.addEventListener("input", () => { ui.form.outLink = link.value; });
+  document.querySelectorAll("[data-outmode]").forEach((b) =>
+    b.addEventListener("click", () => {
+      if ((ui.form.outMode || "link") === b.dataset.outmode) return;
+      ui.form.outMode = b.dataset.outmode;
+      ui.form.confirm = false;
+      ui.form.msg = "";
+      render();
+    })
+  );
+  const pickOutFile = (file) => {
+    if (!file) return;
+    if (file.size > REQ_FILE_MAX) {
+      setMsg(`Ukuran file ${fmtBytes(file.size)} melebihi batas 20 MB. Upload ke Google Drive/Canva lalu pakai tab Tempel link.`, "err");
+      return;
+    }
+    clearOutPreview(ui.form);
+    ui.form.outFile = file;
+    ui.form.outMode = "file";
+    ui.form.confirm = false;
+    ui.form.msg = "";
+    if (/^image\/(png|jpeg|jpg|webp|gif)$/i.test(file.type || "")) {
+      try { ui.form.outPreviewUrl = URL.createObjectURL(file); } catch {}
+    }
+    render();
+  };
+  const fileIn = $("reqOutFile");
+  if (fileIn) fileIn.addEventListener("change", () => pickOutFile(fileIn.files && fileIn.files[0]));
+  const drop = $("reqDrop");
+  if (drop) {
+    drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+    drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+    drop.addEventListener("drop", (e) => {
+      e.preventDefault();
+      drop.classList.remove("over");
+      pickOutFile(e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]);
+    });
+  }
+  on("clearOutFile", () => {
+    clearOutPreview(ui.form);
+    ui.form.outFile = null;
+    ui.form.confirm = false;
+    render();
+  });
   on("askDone", () => {
-    if (!/^https?:\/\//i.test((ui.form.outLink || "").trim())) { setMsg("Isi link output yang diawali https:// dulu.", "err"); return; }
+    if (ui.form.outMode === "file") {
+      if (!ui.form.outFile) { setMsg("Pilih file hasil request dulu.", "err"); return; }
+      if (ui.form.outFile.size > REQ_FILE_MAX) { setMsg("Ukuran file melebihi batas 20 MB.", "err"); return; }
+    } else {
+      if (!/^https?:\/\//i.test((ui.form.outLink || "").trim())) { setMsg("Isi link output yang diawali https:// dulu.", "err"); return; }
+    }
     ui.form.confirm = true; ui.form.msg = ""; render();
   });
   on("cancelDone", () => { ui.form.confirm = false; render(); });
   on("doDone", async () => {
     ui.form.busy = true; render();
     try {
-      await api("/api/request/done", { row: r.row, id: r.id, link: ui.form.outLink.trim() });
-      ui.form = { msg: "Tersimpan. Link masuk ke kolom Output dan PROGRESS sudah DONE.", msgType: "ok" };
+      if (ui.form.outMode === "file" && ui.form.outFile) {
+        const file = ui.form.outFile;
+        await apiUploadFile("/api/v17/request/done-file", file, {
+          "X-Req-Row": String(r.row),
+          "X-Req-Id": r.id,
+          "X-File-Name": encodeURIComponent(file.name || "hasil"),
+        });
+        clearOutPreview(ui.form);
+        ui.form = { msg: "File terupload. Link file masuk ke kolom Output dan PROGRESS sudah DONE.", msgType: "ok" };
+      } else {
+        await api("/api/request/done", { row: r.row, id: r.id, link: ui.form.outLink.trim() });
+        ui.form = { msg: "Tersimpan. Link masuk ke kolom Output dan PROGRESS sudah DONE.", msgType: "ok" };
+      }
       await loadState();
     } catch (e) {
       ui.form.busy = false; ui.form.confirm = false; setMsg(e.message, "err");
@@ -423,7 +565,12 @@ function bindDetail() {
     ui.form.busy = true; render();
     try {
       await api("/api/request/decision", { row: r.row, id: r.id, decision });
-      ui.form = { msg: decision === "APPROVE" ? "Request di-approve. Sekarang muncul di widget tim." : `Keputusan disimpan: ${decision}. Request tidak muncul di widget tim.`, msgType: "ok" };
+      ui.form = {
+        msg: decision === "APPROVE"
+          ? "Request di-approve. Status di Lark otomatis PROGRESS dan sekarang muncul di widget tim."
+          : `Keputusan disimpan: ${decision}. Request tidak muncul di widget tim.`,
+        msgType: "ok",
+      };
       await loadState();
     } catch (e) {
       ui.form.busy = false; ui.form.decide = null; setMsg(e.message, "err");
@@ -545,24 +692,15 @@ function requestDetailPane(r) {
   const decisionBox = isLead() && r.status !== "done"
     ? `<div class="req-act-box">
         <h3>Keputusan Ray</h3>
-        <p class="hint">Hanya Approve yang membuat request tampil di laptop tim. Pending dan Reject bisa diubah kapan saja.</p>
+        <p class="hint">Hanya Approve yang membuat request tampil di laptop tim dan otomatis mengubah status PROGRESS di Lark jadi PROGRESS.</p>
         <div class="req-decide-row" role="group" aria-label="Keputusan">
           ${[["APPROVE", "Approve", "good"], ["PENDING", "Pending", "hold"], ["REJECT", "Reject", "rej"]].map(([d, lbl, cls]) => `<button type="button" class="req-dec-btn ${cls}" data-decide="${d}" aria-pressed="${r.decision === d}">${lbl}</button>`).join("")}
         </div>
-        ${f.decide ? `<p class="msg info">Kolom G (Remark Creative) diubah jadi <b>${esc(f.decide)}</b>${f.decide === "APPROVE" ? " dan request tampil di laptop tim" : r.approved ? " dan request disembunyikan dari laptop tim" : ""}. Lanjut?</p>
+        ${f.decide ? `<p class="msg info">Kolom G (Remark Creative) diubah jadi <b>${esc(f.decide)}</b>${f.decide === "APPROVE" ? ", kolom H (PROGRESS) otomatis jadi <b>PROGRESS</b>, dan request tampil di laptop tim" : r.approved ? " dan request disembunyikan dari laptop tim" : ""}. Lanjut?</p>
           <div class="row2"><button type="button" class="btn secondary" data-act="cancelDecide">Batal</button><button type="button" class="btn" data-act="doDecide" ${f.busy ? "disabled" : ""}>${f.busy ? "Menyimpan…" : "Ya, simpan"}</button></div>` : ""}
       </div>`
     : "";
-  const doneBox = r.status !== "done" && r.approved
-    ? `<div class="req-act-box">
-        <h3>Selesaikan request</h3>
-        <label for="outLink">Link output (Canva, Drive, dll)</label>
-        <input type="url" id="outLink" placeholder="https://" value="${esc(f.outLink || "")}">
-        ${f.confirm ? `<p class="msg info">Link masuk ke kolom Output dan PROGRESS di sheet diubah jadi DONE. Lanjut?</p>
-          <div class="row2"><button type="button" class="btn secondary" data-act="cancelDone">Batal</button><button type="button" class="btn" data-act="doDone" ${f.busy ? "disabled" : ""}>${f.busy ? "Menyimpan…" : "Ya, tandai selesai"}</button></div>`
-        : `<button type="button" class="btn" data-act="askDone">Tandai selesai</button>`}
-      </div>`
-    : "";
+  const doneBox = r.status !== "done" && r.approved ? reqDoneBoxHtml(f, true) : "";
   return `<div class="req-det ${tone}">
     <div class="req-det-head">
       <div class="req-det-who">
@@ -601,10 +739,10 @@ function bindRequestFull() {
     s.addEventListener("input", () => { ui.reqQuery = s.value; ui.reqFocusSearch = true; render(); });
   }
   document.querySelectorAll("[data-filter]").forEach((b) => b.addEventListener("click", () => {
-    ui.filter = b.dataset.filter; ui.form = {}; ui.openId = null; render();
+    clearOutPreview(ui.form); ui.filter = b.dataset.filter; ui.form = {}; ui.openId = null; render();
   }));
   document.querySelectorAll(".req-card").forEach((b) => b.addEventListener("click", () => {
-    ui.openId = b.dataset.id; ui.form = {}; render();
+    clearOutPreview(ui.form); ui.openId = b.dataset.id; ui.form = {}; render();
   }));
   on("copyReqOut", () => {
     const r = visibleRequests().find((x) => x.id === ui.openId);
@@ -1780,7 +1918,7 @@ function applyTheme() {
 
 async function setMode(mode) {
   ui.settings = await window.aab.setMode(mode);
-  if (mode === "compact" && ["home", "ig", "feed", "team", "profile", "post", "kpi", "health", "setup", "notes"].includes(ui.tab)) ui.tab = "request";
+  if (mode === "compact" && ["home", "ig", "feed", "team", "profile", "post", "kpi", "health", "setup", "notes", "games"].includes(ui.tab)) ui.tab = "request";
   if (mode === "full" && configured() && (ui.tab === "request" || (isLead() && ui.tab === "input")) && ui.view === "list") ui.tab = "home";
   if (ui.view === "detail" && ui.tab !== "ep") ui.view = "list";
   render();
@@ -1847,6 +1985,7 @@ const ICONS = {
   health: '<path d="M2.5 10h3.5l2-4.5 3.5 9 2-4.5h4"/>',
   setup: '<rect x="3" y="4" width="14" height="13" rx="2"/><path d="M3 8h14M7 2v4M13 2v4M10 10.5v4M8 12.5h4"/>',
   notes: '<path d="M5 3h7l3 3v11H5z"/><path d="M8 9h4M8 12h4"/>',
+  games: '<rect x="2.5" y="6" width="15" height="9" rx="4"/><path d="M6.5 10.5h3M8 9v3"/><circle cx="13.2" cy="9.5" r=".9" fill="currentColor" stroke="none"/><circle cx="15" cy="11.3" r=".9" fill="currentColor" stroke="none"/>',
   settings: '<circle cx="10" cy="10" r="2.6"/><path d="M10 2.5v2.2M10 15.3v2.2M2.5 10h2.2M15.3 10h2.2M4.7 4.7l1.6 1.6M13.7 13.7l1.6 1.6M4.7 15.3l1.6-1.6M13.7 6.3l1.6-1.6"/>',
 };
 function currentPage() {
@@ -1877,6 +2016,7 @@ function navItems() {
     ] : []),
     { group: "TIM" },
     { id: "team", label: "Profil tim", c: "#FFD8A8" },
+    { id: "games", label: "Ruang santai", c: "#8FE3B5" },
     ...(isLead() ? [{ id: "accounts", label: "Akun tim", c: "#D6E0EC" }] : []),
     { id: "settings", label: "Pengaturan", c: "#D6E0EC" },
   ];
@@ -1955,6 +2095,7 @@ function renderPageHead() {
     health: ["Kesehatan & kuota", "Khusus Ray. Status layanan, kuota gratis, dan token Instagram"],
     setup: ["Setup bulan baru", "Khusus Ray. Tempel link file bulan baru, tes, lalu terapkan"],
     notes: ["Catatan lead", "Khusus Ray. Tidak terlihat tim dan tidak masuk Timeline"],
+    games: ["Ruang santai", "Game offline khusus istirahat. Tetap jalan meski internet mati."],
   };
   const [h, p] = heads[currentPage()] || heads.home;
   el.innerHTML = `<div><h1>${esc(h)}</h1><p>${esc(p)}</p></div>`;
@@ -3224,7 +3365,8 @@ function setMsg(msg, type) {
 function bindCommon() {
   on("retry", () => loadState());
   on("settings", () => { ui.view = "settings"; ui.form = {}; render(); });
-  on("back", () => { ui.view = "list"; ui.form = {}; render(); });
+  on("back", () => { clearOutPreview(ui.form); ui.view = "list"; ui.form = {}; render(); });
+  on("openGames", async () => { if (!isFull()) await setMode("full"); goPage("games"); });
 }
 
 // ===================== v1.7 =====================
@@ -3978,6 +4120,663 @@ function bindNotes() {
     const text = noteSummary();
     navigator.clipboard.writeText(text).then(() => setMsg("Ringkasan Bagian 6 disalin. Tempel ke dokumen Monthly Report.", "ok")).catch(() => setMsg("Gagal menyalin. Coba lagi.", "err"));
   });
+}
+
+// ===================== v1.8: Ruang santai (game offline) =====================
+const GAME_RT = { raf: 0, timer: 0, onKey: null, onKeyUp: null };
+const G2048_LABELS = {
+  2: "Ide", 4: "Brief", 8: "Script", 16: "Take", 32: "Edit", 64: "Revisi",
+  128: "OKE", 256: "Posted", 512: "FYP", 1024: "Viral", 2048: "1M Views",
+};
+function gameStop() {
+  if (GAME_RT.raf) { cancelAnimationFrame(GAME_RT.raf); GAME_RT.raf = 0; }
+  if (GAME_RT.timer) { clearInterval(GAME_RT.timer); GAME_RT.timer = 0; }
+  if (GAME_RT.onKey) { document.removeEventListener("keydown", GAME_RT.onKey); GAME_RT.onKey = null; }
+  if (GAME_RT.onKeyUp) { document.removeEventListener("keyup", GAME_RT.onKeyUp); GAME_RT.onKeyUp = null; }
+}
+function gameBestRead() {
+  try { return JSON.parse(localStorage.getItem("aab_game_best") || "{}") || {}; } catch { return {}; }
+}
+function gameBestSave(key, score) {
+  const b = gameBestRead();
+  if (score > (b[key] || 0)) {
+    b[key] = score;
+    try { localStorage.setItem("aab_game_best", JSON.stringify(b)); } catch {}
+    const chip = document.querySelector(`[data-gbest="${key}"]`);
+    if (chip) chip.textContent = String(score);
+  }
+  return b[key] || 0;
+}
+function gameColors() {
+  const s = getComputedStyle(document.documentElement);
+  const v = (k, fb) => (s.getPropertyValue(k) || "").trim() || fb;
+  const light = document.documentElement.classList.contains("light");
+  return {
+    light,
+    bg: light ? "#F2F6FC" : "#07101C",
+    panel: v("--panel-2", light ? "#E6EEF8" : "#13233A"),
+    line: v("--line-strong", light ? "#C4D3E6" : "#2C4566"),
+    ink: v("--ink", light ? "#0D1A2B" : "#EEF3FA"),
+    ink2: v("--ink-2", light ? "#51647D" : "#9DB0C8"),
+    accent: v("--accent", "#5B9BE6"),
+    accent2: v("--accent-2", "#8BBAF2"),
+    ok: v("--ok-ink", "#8FE3B5"),
+    warn: v("--warn-ink", "#FFB4BB"),
+    gold: light ? "#C67E00" : "#F3C77A",
+  };
+}
+function fitCanvas(cv, w, h) {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cv.width = Math.round(w * dpr);
+  cv.height = Math.round(h * dpr);
+  const ctx = cv.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return ctx;
+}
+function roundRectPath(ctx, x, y, w, h, r) {
+  const rr = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+}
+
+function gamesView() {
+  const cur = ui.gameTab || "runner";
+  const best = gameBestRead();
+  const tabs = [
+    ["runner", "Kejar Deadline", "Lompati REVISI & kejar bonus OKE", best.runner || 0],
+    ["g2048", "2048 Creative", "Gabung Ide sampai 1M Views", best.g2048 || 0],
+    ["snake", "Snake Neon", "Kumpulkan IDEA & bonus VIRAL", best.snake || 0],
+  ];
+  let stage = "";
+  if (cur === "runner") {
+    stage = `<div class="game-head">
+        <div><h2>Kejar Deadline</h2><p class="hint">Spasi / Panah Atas / W / Klik untuk lompat. Panah Bawah / S untuk menunduk.</p></div>
+        <div class="game-scores">
+          <div class="g-stat"><small>Skor</small><b id="gRunScore">0</b></div>
+          <div class="g-stat"><small>Rekor</small><b id="gRunBest">${best.runner || 0}</b></div>
+        </div>
+      </div>
+      <div class="runner-box"><canvas id="cvRunner" class="runner-canvas" width="760" height="270" aria-label="Area game Kejar Deadline"></canvas></div>
+      <div class="game-bar">
+        <div class="game-btns">
+          <button type="button" class="btn inline" id="btnRunStart">Mulai / Main lagi</button>
+          <button type="button" class="btn secondary inline" id="btnRunJump">Lompat</button>
+          <button type="button" class="btn secondary inline" id="btnRunDuck">Tunduk</button>
+        </div>
+        <span class="game-tip" id="gRunStatus">Tekan Spasi atau klik area game untuk mulai berlari.</span>
+      </div>`;
+  } else if (cur === "g2048") {
+    stage = `<div class="game-head">
+        <div><h2>2048 Creative</h2><p class="hint">Pakai tombol panah atau WASD untuk menggabungkan tahap produksi konten.</p></div>
+        <div class="game-scores">
+          <div class="g-stat"><small>Skor</small><b id="g2Score">0</b></div>
+          <div class="g-stat"><small>Rekor</small><b id="g2Best">${best.g2048 || 0}</b></div>
+        </div>
+      </div>
+      <div class="g2048-layout">
+        <div class="g2048-board" id="g2Board" role="grid" aria-label="Papan 2048 Creative"></div>
+        <div class="game-side">
+          <div class="game-pad" role="group" aria-label="Tombol arah">
+            <span></span><button type="button" class="btn secondary" data-g2dir="up" aria-label="Atas">↑</button><span></span>
+            <button type="button" class="btn secondary" data-g2dir="left" aria-label="Kiri">←</button>
+            <button type="button" class="btn secondary" data-g2dir="down" aria-label="Bawah">↓</button>
+            <button type="button" class="btn secondary" data-g2dir="right" aria-label="Kanan">→</button>
+          </div>
+          <div class="game-side-acts">
+            <button type="button" class="btn secondary" id="btnG2Undo">Undo 1x</button>
+            <button type="button" class="btn" id="btnG2Reset">Main lagi</button>
+          </div>
+          <p class="game-tip" id="g2Status">Gabungkan ubin yang sama. Target: 2048 (1M Views).</p>
+          <div class="g2-legend">
+            <b>Urutan level</b>
+            <span>2 Ide · 4 Brief · 8 Script · 16 Take · 32 Edit · 64 Revisi · 128 OKE · 256 Posted · 512 FYP · 1024 Viral · 2048 1M Views</span>
+          </div>
+        </div>
+      </div>`;
+  } else {
+    stage = `<div class="game-head">
+        <div><h2>Snake Neon</h2><p class="hint">Panah atau WASD untuk belok. Spasi untuk jeda. Tangkap IDEA (+10) dan VIRAL emas (+30).</p></div>
+        <div class="game-scores">
+          <div class="g-stat"><small>Skor</small><b id="gSnScore">0</b></div>
+          <div class="g-stat"><small>Rekor</small><b id="gSnBest">${best.snake || 0}</b></div>
+        </div>
+      </div>
+      <div class="snake-layout">
+        <div class="snake-box"><canvas id="cvSnake" class="snake-canvas" width="420" height="420" aria-label="Area game Snake Neon"></canvas></div>
+        <div class="game-side">
+          <div class="game-pad" role="group" aria-label="Tombol arah ular">
+            <span></span><button type="button" class="btn secondary" data-sndir="0,-1" aria-label="Atas">↑</button><span></span>
+            <button type="button" class="btn secondary" data-sndir="-1,0" aria-label="Kiri">←</button>
+            <button type="button" class="btn secondary" data-sndir="0,1" aria-label="Bawah">↓</button>
+            <button type="button" class="btn secondary" data-sndir="1,0" aria-label="Kanan">→</button>
+          </div>
+          <div class="game-side-acts">
+            <button type="button" class="btn" id="btnSnStart">Mulai / Ulang</button>
+            <button type="button" class="btn secondary" id="btnSnPause">Jeda</button>
+          </div>
+          <p class="game-tip" id="gSnStatus">Tekan Mulai atau tombol arah untuk langsung jalan.</p>
+        </div>
+      </div>`;
+  }
+  return `<div class="game-wrap">
+    <div class="game-top">
+      <div class="game-tabs" role="tablist" aria-label="Pilih game offline">
+        ${tabs.map(([id, title, sub, b]) => `<button type="button" class="game-tab glass${cur === id ? " on" : ""}" data-gtab="${id}" role="tab" aria-selected="${cur === id}">
+          <div class="game-tab-top"><b>${esc(title)}</b><span class="game-best">Rekor <i data-gbest="${id}">${b}</i></span></div>
+          <small>${esc(sub)}</small>
+        </button>`).join("")}
+      </div>
+      <span class="game-offline-pill">100% offline · 0 kuota internet</span>
+    </div>
+    <section class="glass game-stage">${stage}</section>
+  </div>`;
+}
+
+function bindGames() {
+  bindCommon();
+  document.querySelectorAll("[data-gtab]").forEach((b) =>
+    b.addEventListener("click", () => {
+      if ((ui.gameTab || "runner") === b.dataset.gtab) return;
+      ui.gameTab = b.dataset.gtab;
+      render();
+    })
+  );
+  const cur = ui.gameTab || "runner";
+  if (cur === "runner") initRunnerGame();
+  else if (cur === "g2048") init2048Game();
+  else initSnakeGame();
+}
+
+function initRunnerGame() {
+  const cv = $("cvRunner");
+  if (!cv) return;
+  const W = 760, H = 270, GY = 222;
+  const ctx = fitCanvas(cv, W, H);
+  const OB_LABELS = ["REVISI", "DEADLINE", "BRIEF", "RENDER 99%"];
+  const st = {
+    mode: "idle", // idle | run | over
+    score: 0,
+    bonus: 0,
+    speed: 310,
+    dist: 0,
+    p: { x: 84, y: GY, vy: 0, w: 30, h: 44, duck: false, leg: 0 },
+    obs: [],
+    stars: [],
+    parts: [],
+    floats: [],
+    nextOb: 1.0,
+    nextStar: 2.2,
+    cloudOff: 0,
+    lastTs: 0,
+  };
+  const setStatus = (txt) => { const el = $("gRunStatus"); if (el) el.textContent = txt; };
+  const syncHud = () => {
+    const sEl = $("gRunScore"); if (sEl) sEl.textContent = String(st.score);
+    const b = gameBestSave("runner", st.score);
+    const bEl = $("gRunBest"); if (bEl) bEl.textContent = String(b);
+  };
+  const reset = () => {
+    st.mode = "run"; st.score = 0; st.bonus = 0; st.speed = 310; st.dist = 0;
+    st.p = { x: 84, y: GY, vy: 0, w: 30, h: 44, duck: false, leg: 0 };
+    st.obs = []; st.stars = []; st.parts = []; st.floats = [];
+    st.nextOb = 0.4; st.nextStar = 1.0;
+    syncHud();
+    setStatus("Lari terus! Hindari revisi dan ambil bintang OKE (+25).");
+  };
+  const jump = () => {
+    if (st.mode !== "run") { reset(); return; }
+    if (st.p.y >= GY - 1) {
+      st.p.vy = -565;
+      for (let i = 0; i < 6; i++) st.parts.push({ x: st.p.x + 12, y: GY, vx: -40 - Math.random() * 80, vy: -20 - Math.random() * 70, life: 0.35, c: "accent" });
+    }
+  };
+  const setDuck = (onFlag) => {
+    st.p.duck = onFlag;
+    if (onFlag && st.p.y < GY) st.p.vy = Math.max(st.p.vy, 420);
+  };
+
+  GAME_RT.onKey = (e) => {
+    if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
+    if (e.code === "Space" || e.key === "ArrowUp" || e.key === "w" || e.key === "W") {
+      e.preventDefault(); jump();
+    } else if (e.key === "ArrowDown" || e.key === "s" || e.key === "S") {
+      e.preventDefault(); setDuck(true);
+    }
+  };
+  GAME_RT.onKeyUp = (e) => {
+    if (e.key === "ArrowDown" || e.key === "s" || e.key === "S") setDuck(false);
+  };
+  document.addEventListener("keydown", GAME_RT.onKey);
+  document.addEventListener("keyup", GAME_RT.onKeyUp);
+  cv.addEventListener("pointerdown", () => jump());
+  $("btnRunStart")?.addEventListener("click", () => reset());
+  $("btnRunJump")?.addEventListener("click", () => jump());
+  const duckBtn = $("btnRunDuck");
+  if (duckBtn) {
+    duckBtn.addEventListener("pointerdown", () => setDuck(true));
+    duckBtn.addEventListener("pointerup", () => setDuck(false));
+    duckBtn.addEventListener("pointerleave", () => setDuck(false));
+  }
+
+  const update = (dt) => {
+    if (st.mode !== "run") return;
+    st.speed = Math.min(620, 310 + st.dist * 0.014);
+    st.dist += st.speed * dt;
+    const ns = Math.floor(st.dist / 16) + st.bonus;
+    if (ns !== st.score) { st.score = ns; syncHud(); }
+    st.cloudOff = (st.cloudOff + st.speed * 0.25 * dt) % 140;
+    st.p.leg += dt * (st.speed / 35);
+
+    const ph = st.p.duck ? 25 : 44;
+    st.p.h = ph;
+    st.p.vy += 1550 * dt;
+    st.p.y += st.p.vy * dt;
+    if (st.p.y > GY) { st.p.y = GY; st.p.vy = 0; }
+
+    st.nextOb -= dt;
+    if (st.nextOb <= 0) {
+      const flying = st.score > 75 && Math.random() < 0.3;
+      if (flying) {
+        st.obs.push({ x: W + 20, y: GY - 54, w: 94, h: 24, label: "REVISI MINOR", fly: true });
+      } else {
+        const label = OB_LABELS[Math.floor(Math.random() * OB_LABELS.length)];
+        const w = Math.max(54, label.length * 8 + 18);
+        const h = 30 + Math.floor(Math.random() * 14);
+        st.obs.push({ x: W + 20, y: GY - h, w, h, label, fly: false });
+      }
+      st.nextOb = Math.max(0.75, 1.45 - (st.speed - 310) / 700) + Math.random() * 0.55;
+    }
+
+    st.nextStar -= dt;
+    if (st.nextStar <= 0) {
+      st.stars.push({ x: W + 30, y: GY - 58 - Math.random() * 48, r: 13 });
+      st.nextStar = 2.6 + Math.random() * 2.2;
+    }
+
+    const px = st.p.x + 5, py = st.p.y - st.p.h + 4, pw = st.p.w - 10, phBox = st.p.h - 6;
+    for (const o of st.obs) {
+      o.x -= st.speed * dt;
+      if (px < o.x + o.w - 4 && px + pw > o.x + 4 && py < o.y + o.h - 3 && py + phBox > o.y + 3) {
+        st.mode = "over";
+        syncHud();
+        setStatus(`Kena ${o.label}! Skor akhir ${st.score}. Tekan Spasi atau klik untuk main lagi.`);
+      }
+    }
+    st.obs = st.obs.filter((o) => o.x + o.w > -20);
+
+    for (let i = st.stars.length - 1; i >= 0; i--) {
+      const s = st.stars[i];
+      s.x -= st.speed * dt;
+      const dx = (px + pw / 2) - s.x, dy = (py + phBox / 2) - s.y;
+      if (dx * dx + dy * dy < (s.r + 16) * (s.r + 16)) {
+        st.bonus += 25;
+        st.score += 25;
+        syncHud();
+        st.floats.push({ x: s.x, y: s.y, txt: "+25 OKE", life: 0.7 });
+        for (let k = 0; k < 10; k++) st.parts.push({ x: s.x, y: s.y, vx: (Math.random() - 0.5) * 180, vy: (Math.random() - 0.5) * 180, life: 0.45, c: "gold" });
+        st.stars.splice(i, 1);
+      } else if (s.x < -30) st.stars.splice(i, 1);
+    }
+
+    st.parts.forEach((p) => { p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt; });
+    st.parts = st.parts.filter((p) => p.life > 0);
+    st.floats.forEach((f) => { f.y -= 36 * dt; f.life -= dt; });
+    st.floats = st.floats.filter((f) => f.life > 0);
+  };
+
+  const draw = () => {
+    const c = gameColors();
+    ctx.fillStyle = c.bg;
+    ctx.fillRect(0, 0, W, H);
+
+    // Garis latar halus
+    ctx.strokeStyle = c.light ? "rgba(13,26,43,0.06)" : "rgba(255,255,255,0.05)";
+    ctx.lineWidth = 1;
+    for (let x = -st.cloudOff; x < W; x += 70) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, GY); ctx.stroke();
+    }
+    ctx.strokeStyle = c.line;
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(0, GY + 1); ctx.lineTo(W, GY + 1); ctx.stroke();
+
+    // Tanda lintasan
+    ctx.fillStyle = c.line;
+    for (let x = -(st.dist * 0.6) % 44; x < W; x += 44) ctx.fillRect(x, GY + 10, 18, 2);
+
+    // Bonus OKE
+    for (const s of st.stars) {
+      ctx.fillStyle = c.gold;
+      ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = c.light ? "#FFF" : "#1B1200";
+      ctx.font = "800 9px Segoe UI, sans-serif";
+      ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText("OKE", s.x, s.y + 0.5);
+    }
+
+    // Rintangan
+    for (const o of st.obs) {
+      roundRectPath(ctx, o.x, o.y, o.w, o.h, 7);
+      ctx.fillStyle = o.fly ? (c.light ? "#C63B4B" : "#6E2330") : (c.light ? "#D94A5A" : "#4D1D28");
+      ctx.fill();
+      ctx.strokeStyle = o.fly ? c.gold : c.warn;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.fillStyle = "#FFFFFF";
+      ctx.font = "800 10.5px Segoe UI, sans-serif";
+      ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText(o.label, o.x + o.w / 2, o.y + o.h / 2 + 0.5);
+    }
+
+    // Karakter AAB
+    const p = st.p;
+    const top = p.y - p.h;
+    roundRectPath(ctx, p.x, top, p.w, p.h - 6, 8);
+    ctx.fillStyle = c.accent;
+    ctx.fill();
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(p.x + p.w - 11, top + 7, 5, 5);
+    // Kaki lari
+    ctx.strokeStyle = c.accent2;
+    ctx.lineWidth = 3;
+    const swing = p.y < GY ? 4 : Math.sin(p.leg) * 6;
+    ctx.beginPath();
+    ctx.moveTo(p.x + 9, p.y - 6); ctx.lineTo(p.x + 9 + swing, p.y);
+    ctx.moveTo(p.x + p.w - 9, p.y - 6); ctx.lineTo(p.x + p.w - 9 - swing, p.y);
+    ctx.stroke();
+
+    // Partikel & teks bonus
+    for (const pt of st.parts) {
+      ctx.globalAlpha = Math.max(0, pt.life * 2.2);
+      ctx.fillStyle = pt.c === "gold" ? c.gold : c.accent2;
+      ctx.fillRect(pt.x, pt.y, 4, 4);
+    }
+    ctx.globalAlpha = 1;
+    for (const fl of st.floats) {
+      ctx.globalAlpha = Math.max(0, fl.life * 1.4);
+      ctx.fillStyle = c.gold;
+      ctx.font = "800 12px Segoe UI, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(fl.txt, fl.x, fl.y);
+    }
+    ctx.globalAlpha = 1;
+
+    if (st.mode !== "run") {
+      ctx.fillStyle = c.light ? "rgba(242,246,252,0.82)" : "rgba(7,16,28,0.74)";
+      ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = c.ink;
+      ctx.font = "800 22px Segoe UI, sans-serif";
+      ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText(st.mode === "idle" ? "Siap Kejar Deadline?" : `Selesai! Skor ${st.score}`, W / 2, H / 2 - 14);
+      ctx.fillStyle = c.ink2;
+      ctx.font = "600 13px Segoe UI, sans-serif";
+      ctx.fillText(st.mode === "idle" ? "Tekan Spasi atau klik area ini untuk mulai" : "Tekan Spasi atau klik untuk main lagi", W / 2, H / 2 + 16);
+    }
+  };
+
+  const loop = (ts) => {
+    if (!st.lastTs) st.lastTs = ts;
+    const dt = Math.min(0.05, (ts - st.lastTs) / 1000);
+    st.lastTs = ts;
+    update(dt);
+    draw();
+    GAME_RT.raf = requestAnimationFrame(loop);
+  };
+  GAME_RT.raf = requestAnimationFrame(loop);
+}
+
+function init2048Game() {
+  const boardEl = $("g2Board");
+  if (!boardEl) return;
+  const st = { grid: Array(16).fill(0), score: 0, prev: null, won: false, over: false };
+  const addTile = () => {
+    const empty = [];
+    for (let i = 0; i < 16; i++) if (!st.grid[i]) empty.push(i);
+    if (!empty.length) return;
+    st.grid[empty[Math.floor(Math.random() * empty.length)]] = Math.random() < 0.9 ? 2 : 4;
+  };
+  const canMove = () => {
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 4; c++) {
+        const v = st.grid[r * 4 + c];
+        if (!v) return true;
+        if (c < 3 && v === st.grid[r * 4 + c + 1]) return true;
+        if (r < 3 && v === st.grid[(r + 1) * 4 + c]) return true;
+      }
+    }
+    return false;
+  };
+  const draw = () => {
+    boardEl.innerHTML = st.grid.map((v) => {
+      const cls = v ? `v${Math.min(v, 2048)}` : "v0";
+      const lbl = v ? (G2048_LABELS[v] || "Legend") : "";
+      return `<div class="g2048-cell ${cls}" role="gridcell">${v ? `<b>${v}</b><span>${lbl}</span>` : ""}</div>`;
+    }).join("");
+    const sEl = $("g2Score"); if (sEl) sEl.textContent = String(st.score);
+    const b = gameBestSave("g2048", st.score);
+    const bEl = $("g2Best"); if (bEl) bEl.textContent = String(b);
+    const uBtn = $("btnG2Undo"); if (uBtn) uBtn.disabled = !st.prev;
+    const stEl = $("g2Status");
+    if (stEl) {
+      stEl.textContent = st.over
+        ? `Langkah habis! Skor akhir ${st.score}. Klik Undo 1x atau Main lagi.`
+        : st.won
+        ? "Mantap! 2048 (1M Views) tercapai. Kamu masih bisa lanjut kejar rekor."
+        : "Gabungkan ubin yang sama. Target: 2048 (1M Views).";
+    }
+  };
+  const slideLine = (arr) => {
+    const nz = arr.filter(Boolean);
+    let gain = 0;
+    const out = [];
+    for (let i = 0; i < nz.length; i++) {
+      if (nz[i] === nz[i + 1]) {
+        const v = nz[i] * 2;
+        out.push(v); gain += v; i++;
+      } else out.push(nz[i]);
+    }
+    while (out.length < 4) out.push(0);
+    return { out, gain };
+  };
+  const move = (dir) => {
+    if (st.over) return;
+    const before = [...st.grid];
+    const prevScore = st.score;
+    const next = [...st.grid];
+    let gain = 0;
+    for (let i = 0; i < 4; i++) {
+      const idxs = dir === "left" ? [i * 4, i * 4 + 1, i * 4 + 2, i * 4 + 3]
+        : dir === "right" ? [i * 4 + 3, i * 4 + 2, i * 4 + 1, i * 4]
+        : dir === "up" ? [i, i + 4, i + 8, i + 12]
+        : [i + 12, i + 8, i + 4, i];
+      const { out, gain: g } = slideLine(idxs.map((k) => next[k]));
+      gain += g;
+      idxs.forEach((k, pos) => { next[k] = out[pos]; });
+    }
+    if (next.every((v, i) => v === before[i])) return;
+    st.prev = { grid: before, score: prevScore };
+    st.grid = next;
+    st.score += gain;
+    if (st.grid.some((v) => v >= 2048)) st.won = true;
+    addTile();
+    st.over = !canMove();
+    draw();
+  };
+  const reset = () => {
+    st.grid = Array(16).fill(0); st.score = 0; st.prev = null; st.won = false; st.over = false;
+    addTile(); addTile(); draw();
+  };
+
+  GAME_RT.onKey = (e) => {
+    if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
+    const map = { ArrowLeft: "left", a: "left", A: "left", ArrowRight: "right", d: "right", D: "right", ArrowUp: "up", w: "up", W: "up", ArrowDown: "down", s: "down", S: "down" };
+    if (map[e.key]) { e.preventDefault(); move(map[e.key]); }
+  };
+  document.addEventListener("keydown", GAME_RT.onKey);
+  document.querySelectorAll("[data-g2dir]").forEach((b) => b.addEventListener("click", () => move(b.dataset.g2dir)));
+  $("btnG2Undo")?.addEventListener("click", () => {
+    if (!st.prev) return;
+    st.grid = st.prev.grid; st.score = st.prev.score; st.prev = null; st.over = false; draw();
+  });
+  $("btnG2Reset")?.addEventListener("click", () => reset());
+  reset();
+}
+
+function initSnakeGame() {
+  const cv = $("cvSnake");
+  if (!cv) return;
+  const SIZE = 420, N = 20, CELL = SIZE / N;
+  const ctx = fitCanvas(cv, SIZE, SIZE);
+  const st = {
+    mode: "idle", // idle | run | pause | over
+    snake: [{ x: 10, y: 10 }, { x: 9, y: 10 }, { x: 8, y: 10 }],
+    dir: { x: 1, y: 0 },
+    queue: [],
+    food: { x: 15, y: 10 },
+    bonus: null, // { x, y, ttl }
+    score: 0,
+    eaten: 0,
+    stepMs: 145,
+  };
+  const setStatus = (t) => { const el = $("gSnStatus"); if (el) el.textContent = t; };
+  const syncHud = () => {
+    const sEl = $("gSnScore"); if (sEl) sEl.textContent = String(st.score);
+    const b = gameBestSave("snake", st.score);
+    const bEl = $("gSnBest"); if (bEl) bEl.textContent = String(b);
+    const pBtn = $("btnSnPause"); if (pBtn) pBtn.textContent = st.mode === "pause" ? "Lanjut" : "Jeda";
+  };
+  const freeCell = () => {
+    const used = new Set(st.snake.map((p) => `${p.x},${p.y}`));
+    if (st.food) used.add(`${st.food.x},${st.food.y}`);
+    if (st.bonus) used.add(`${st.bonus.x},${st.bonus.y}`);
+    const free = [];
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) if (!used.has(`${x},${y}`)) free.push({ x, y });
+    return free.length ? free[Math.floor(Math.random() * free.length)] : null;
+  };
+  const restartTimer = () => {
+    if (GAME_RT.timer) clearInterval(GAME_RT.timer);
+    GAME_RT.timer = setInterval(tick, st.stepMs);
+  };
+  const start = () => {
+    st.mode = "run";
+    st.snake = [{ x: 10, y: 10 }, { x: 9, y: 10 }, { x: 8, y: 10 }];
+    st.dir = { x: 1, y: 0 }; st.queue = [];
+    st.food = { x: 15, y: 10 }; st.bonus = null;
+    st.score = 0; st.eaten = 0; st.stepMs = 145;
+    syncHud();
+    setStatus("Tangkap titik hijau IDEA (+10) dan emas VIRAL (+30).");
+    restartTimer();
+    draw();
+  };
+  const pushDir = (dx, dy) => {
+    if (st.mode === "idle" || st.mode === "over") start();
+    if (st.mode === "pause") { st.mode = "run"; syncHud(); }
+    const last = st.queue.length ? st.queue[st.queue.length - 1] : st.dir;
+    if ((last.x === -dx && last.y === -dy) || (last.x === dx && last.y === dy)) return;
+    if (st.queue.length < 2) st.queue.push({ x: dx, y: dy });
+  };
+  const togglePause = () => {
+    if (st.mode === "run") { st.mode = "pause"; setStatus("Game dijeda. Tekan Spasi atau Lanjut."); syncHud(); draw(); }
+    else if (st.mode === "pause") { st.mode = "run"; setStatus("Lanjut kejar skor!"); syncHud(); draw(); }
+  };
+
+  const tick = () => {
+    if (st.mode !== "run") return;
+    if (st.queue.length) st.dir = st.queue.shift();
+    const head = { x: st.snake[0].x + st.dir.x, y: st.snake[0].y + st.dir.y };
+    if (head.x < 0 || head.y < 0 || head.x >= N || head.y >= N || st.snake.some((p) => p.x === head.x && p.y === head.y)) {
+      st.mode = "over";
+      if (GAME_RT.timer) { clearInterval(GAME_RT.timer); GAME_RT.timer = 0; }
+      syncHud();
+      setStatus(`Nabrak! Skor akhir ${st.score}. Tekan Mulai atau panah untuk main lagi.`);
+      draw();
+      return;
+    }
+    st.snake.unshift(head);
+    let grew = false;
+    if (st.food && head.x === st.food.x && head.y === st.food.y) {
+      st.score += 10; st.eaten++; grew = true;
+      st.food = freeCell();
+      if (st.eaten % 4 === 0 && !st.bonus) {
+        const bc = freeCell();
+        if (bc) st.bonus = { x: bc.x, y: bc.y, ttl: 40 };
+      }
+      const ns = Math.max(78, 145 - Math.floor(st.eaten / 2) * 5);
+      if (ns !== st.stepMs) { st.stepMs = ns; restartTimer(); }
+      syncHud();
+    } else if (st.bonus && head.x === st.bonus.x && head.y === st.bonus.y) {
+      st.score += 30; grew = true; st.bonus = null; syncHud();
+    }
+    if (!grew) st.snake.pop();
+    if (st.bonus) { st.bonus.ttl--; if (st.bonus.ttl <= 0) st.bonus = null; }
+    draw();
+  };
+
+  const draw = () => {
+    const c = gameColors();
+    ctx.fillStyle = c.bg;
+    ctx.fillRect(0, 0, SIZE, SIZE);
+    // Grid tipis
+    ctx.strokeStyle = c.light ? "rgba(13,26,43,0.06)" : "rgba(255,255,255,0.04)";
+    ctx.lineWidth = 1;
+    for (let i = 1; i < N; i++) {
+      ctx.beginPath(); ctx.moveTo(i * CELL, 0); ctx.lineTo(i * CELL, SIZE); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, i * CELL); ctx.lineTo(SIZE, i * CELL); ctx.stroke();
+    }
+    // Makanan IDEA
+    if (st.food) {
+      ctx.fillStyle = c.ok;
+      ctx.beginPath(); ctx.arc(st.food.x * CELL + CELL / 2, st.food.y * CELL + CELL / 2, CELL * 0.36, 0, Math.PI * 2); ctx.fill();
+    }
+    // Bonus VIRAL
+    if (st.bonus) {
+      ctx.fillStyle = c.gold;
+      roundRectPath(ctx, st.bonus.x * CELL + 3, st.bonus.y * CELL + 3, CELL - 6, CELL - 6, 5);
+      ctx.fill();
+      ctx.fillStyle = c.gold;
+      ctx.fillRect(0, 0, (st.bonus.ttl / 40) * SIZE, 3);
+    }
+    // Ular
+    st.snake.forEach((p, idx) => {
+      roundRectPath(ctx, p.x * CELL + 2, p.y * CELL + 2, CELL - 4, CELL - 4, idx === 0 ? 6 : 4);
+      ctx.fillStyle = idx === 0 ? c.accent : c.accent2;
+      ctx.globalAlpha = idx === 0 ? 1 : Math.max(0.45, 0.95 - idx * 0.015);
+      ctx.fill();
+    });
+    ctx.globalAlpha = 1;
+
+    if (st.mode !== "run") {
+      ctx.fillStyle = c.light ? "rgba(242,246,252,0.82)" : "rgba(7,16,28,0.72)";
+      ctx.fillRect(0, 0, SIZE, SIZE);
+      ctx.fillStyle = c.ink;
+      ctx.font = "800 20px Segoe UI, sans-serif";
+      ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      const ttl = st.mode === "idle" ? "Snake Neon" : st.mode === "pause" ? "Dijeda" : `Selesai! Skor ${st.score}`;
+      ctx.fillText(ttl, SIZE / 2, SIZE / 2 - 12);
+      ctx.fillStyle = c.ink2;
+      ctx.font = "600 12.5px Segoe UI, sans-serif";
+      ctx.fillText(st.mode === "pause" ? "Tekan Spasi untuk lanjut" : "Tekan Mulai atau tombol panah", SIZE / 2, SIZE / 2 + 16);
+    }
+  };
+
+  GAME_RT.onKey = (e) => {
+    if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
+    if (e.code === "Space") { e.preventDefault(); if (st.mode === "idle" || st.mode === "over") start(); else togglePause(); return; }
+    const dirs = { ArrowUp: [0, -1], w: [0, -1], W: [0, -1], ArrowDown: [0, 1], s: [0, 1], S: [0, 1], ArrowLeft: [-1, 0], a: [-1, 0], A: [-1, 0], ArrowRight: [1, 0], d: [1, 0], D: [1, 0] };
+    if (dirs[e.key]) { e.preventDefault(); pushDir(dirs[e.key][0], dirs[e.key][1]); }
+  };
+  document.addEventListener("keydown", GAME_RT.onKey);
+  document.querySelectorAll("[data-sndir]").forEach((b) => b.addEventListener("click", () => {
+    const [dx, dy] = b.dataset.sndir.split(",").map(Number);
+    pushDir(dx, dy);
+  }));
+  $("btnSnStart")?.addEventListener("click", () => start());
+  $("btnSnPause")?.addEventListener("click", () => togglePause());
+  draw();
 }
 
 // ---------- Mulai ----------

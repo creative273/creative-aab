@@ -38,20 +38,24 @@ WITH_GOOGLE=1 WITH_IG=1 WITH_FEED=1 WITH_MOBILE=1 WITH_V17=1 node test/dev-serve
 # lalu buka http://localhost:8787/m/  (login: ray / admin-rahasia-123, lainnya password123)
 ```
 
-## 4. Status sekarang (26 Nov 2026)
+## 4. Status sekarang (1 Des 2026)
 
-- Rilis laptop terakhir di `main`: **v1.7.1** (sudah terbit di GitHub Releases; Worker produksi sudah terdeploy otomatis via GitHub Actions).
+- Rilis laptop terakhir di `main`: **v1.7.4** (`3e8f443`, sudah terbit di GitHub Releases; Worker produksi sudah terdeploy otomatis via GitHub Actions).
+- Branch kerja aktif: **`v1.8`** (siap uji/rilis ke `main` setelah Ray memberi perintah "rilis"; `widget/package.json` di `1.8.0`).
 - Tag cadangan rollback: **`v1.6.2-stable`** (commit `097f95d`, isi v1.6.2 termasuk diagnosa layar hitam versi HP).
-- Perubahan yang sudah masuk ke `main` di **v1.7.0** (`08cd6f9`) dan **v1.7.1** (`5b14504`):
-  1. **KPI Tim Saat Ini** (`/api/v17/kpi`, `/api/v17/kpi/refresh`): baca read-only dari sheet Lark tab pertama `A46:I67`, cache di KV `v17:kpi:sheet`, ditarik berkala (stale 3 jam, cron per jam). Semua akun bisa lihat; hanya Ray punya tombol Tarik ulang dan perbandingan snapshot bulan lalu. Mulai **v1.7.1**, renderer `widget/renderer/app.js` memakai parser blok otomatis (`parseKpiBlocks`) dan kartu KPI 2x2 (`kpiCards`) lengkap dengan Hero Lead Creative, bobot metrik, progress bar, format persen/ribuan Indonesia, kotak "Pencatatan saja" untuk baris tambahan (Followers IG/TikTok Zahra), sorotan "Kamu" untuk akun anggota, serta toggle **Kartu / Tabel asli**.
-  2. **Notifikasi Update Otomatis**: cron mengecek `latest.yml` GitHub Releases tiap jam, simpan di `v17:app:latest`, dititipkan sebagai `latestApp` di `/api/state`. Widget menampilkan banner (`#updBanner`) di mode ringkas & penuh + pop-up sekali per versi dengan tombol "Update Sekarang". Route `/api/app/update-request` dan tombol manual Ray sudah dihapus.
-  3. **Panel Kesehatan & Kuota** (`/api/v17/health`, `/api/v17/health/check`, khusus Ray): status token Meta/IG (cek `debug_token` harian jam 08.00 WIB, peringatan bila tidak valid / error 190 / akses data <= 7 hari, maks 1x/hari; token EAA tidak kedaluwarsa), estimasi KV tulis harian (/1.000) dan Lark call bulanan (/10.000) + proyeksi, sinkron terakhir, dan log error per layanan (Lark, Google, IG). Notifikasi jenis `system` masuk ke laptop dan HP Ray.
-  4. **Setup Bulan Baru 1 Halaman** (`/api/v17/setup/validate`, `/api/v17/setup/apply`, `/api/v17/snapshots`, khusus Ray): tempel 3 link (Lark, Content Calendar, EP) + opsional link KPI, tes koneksi, simpan snapshot bulan lalu ke `v17:snapshots` untuk pembanding MoM di Ringkasan, lalu terapkan.
-  5. **Catatan Lead Privat** (`/api/v17/lead-notes`, `save`, `delete`, khusus Ray): log Performance, Development, Potential, Arahan per anggota di `v17:leadnotes`, tombol salin ringkasan Bagian 6 Monthly Report. Tidak terlihat tim dan tidak masuk Timeline.
-  6. **Auto-deploy Worker**: `server/wrangler.toml` + `.github/workflows/deploy-worker.yml`. Tiga GitHub Actions secrets (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_KV_ID`) sudah terisi dan teruji sukses deploy ke Worker produksi `creative-aab`.
-- **Key KV baru v1.7 (terpisah total dari data lama):** `v17:kpi:config`, `v17:kpi:sheet`, `v17:app:latest`, `v17:health`, `v17:snapshots`, `v17:leadnotes`. Tidak ada struktur key lama yang diubah.
-- **Prosedur rollback ke v1.6.2:** deploy ulang `server/worker.js` dari tag `v1.6.2-stable` ke Cloudflare. Key `v17:*` di KV boleh dibiarkan (tidak dibaca worker lama dan tidak mengganggu data lama). Widget `1.7.x` tetap bisa berjalan dengan worker lama (`latestApp` kosong sehingga banner update tidak muncul; menu lama tetap berfungsi).
-- Cron Cloudflare: `*/10 * * * *`. Server sendiri yang membatasi: Lark dan Google hanya Senin sampai Sabtu 08.00 sampai 18.59 WIB; Instagram tiap 30 menit di luar jam itu; tugas per jam v1.7 (KPI, cek `latest.yml`, cek token harian jam 08 WIB) berjalan saat menit WIB < 10.
+- Ringkasan rilis **v1.7.0** sampai **v1.7.4** yang sudah di `main`:
+  1. **KPI Tim Saat Ini** (`/api/v17/kpi`, `/api/v17/kpi/refresh`): baca read-only dari sheet Lark tab pertama `A46:I67`, cache di KV `v17:kpi:sheet`, kartu KPI 2x2 (`parseKpiBlocks`, `kpiCards`) + toggle **Kartu / Tabel asli**.
+  2. **Notifikasi Update Otomatis**: cron mengecek `latest.yml` GitHub Releases tiap jam (`v17:app:latest`), banner `#updBanner` + pop-up sekali per versi.
+  3. **Panel Kesehatan & Kuota** (`/api/v17/health`, `/api/v17/health/check`, khusus Ray), **Setup Bulan Baru 1 Halaman** (`/api/v17/setup/validate`, `/api/v17/setup/apply`, `/api/v17/snapshots`), dan **Catatan Lead Privat** (`/api/v17/lead-notes*`).
+  4. **Auto-deploy Worker**: `server/wrangler.toml` + `.github/workflows/deploy-worker.yml` (3 secret GitHub sudah terisi dan teruji).
+  5. **Penyederhanaan & tampilan baru (v1.7.2 sampai v1.7.4)**: hapus duplikat "Dashboard tim" di sidebar Ray, hapus form link sheet duplikat di Pengaturan, tambah `README.md`, rombak **Kalender Konten** jadi kalender bulanan 7 kolom + chip `T/E/P`, dan rombak **Request Creative** jadi Split View 2 panel + stat card + pencarian.
+- Perubahan di branch **`v1.8`** (belum di `main`):
+  1. **Approve otomatis ke `PROGRESS` di Lark:** `requestDecision()` di `server/worker.js` ikut mengisi kolom H (`PROGRESS`) menjadi `"PROGRESS"` saat `APPROVE` (kecuali sudah `"DONE"`), dan mengosongkannya lagi bila keputusan diubah dari `APPROVE` ke `PENDING`/`REJECT`. `parseRequests()` mengenali `PROGRESS` sebagai `status: "progress"` (badge biru **Progress** di widget).
+  2. **Upload file hasil request:** `POST /api/v17/request/done-file` menerima binary mentah hingga **20 MB** (header `X-Req-Row`, `X-Req-Id`, `X-File-Name`), menyimpannya ke KV `v17:file:<24-hex>` dengan TTL 90 hari + metadata, menulis link `https://<worker>/f/<id>/<nama>` ke kolom F (`Output`) dan `"DONE"` ke kolom H (`PROGRESS`). Rute publik `GET /f/:id/:name` menyajikan gambar/PDF secara `inline` dan memaksa tipe lain (termasuk HTML/SVG/JS) menjadi `application/octet-stream` + `Content-Disposition: attachment` + `X-Content-Type-Options: nosniff`.
+  3. **Ruang santai (3 game offline):** tab `games` di jendela penuh (`Kejar Deadline`, `2048 Creative`, `Snake Neon`) dengan rekor lokal di `localStorage` (`aab_game_best`), 0 panggilan jaringan/KV, serta tombol pintas **Main game offline** di `stateBlock()` saat error koneksi.
+- **Key KV v1.7/v1.8 (terpisah dari data lama):** `v17:kpi:config`, `v17:kpi:sheet`, `v17:app:latest`, `v17:health`, `v17:snapshots`, `v17:leadnotes`, `v17:file:<id>` (TTL 90 hari).
+- **Prosedur rollback ke v1.6.2:** deploy ulang `server/worker.js` dari tag `v1.6.2-stable` ke Cloudflare. Key `v17:*` di KV boleh dibiarkan.
+- Cron Cloudflare: `*/10 * * * *`. Server sendiri yang membatasi: Lark dan Google hanya Senin sampai Sabtu 08.00 sampai 18.59 WIB; Instagram tiap 30 menit di luar jam itu; tugas per jam v1.7 berjalan saat menit WIB < 10.
 
 ## 5. Masalah terbuka: versi HP layar hitam di iPhone Ray
 
@@ -72,13 +76,13 @@ Setelah memperbaiki `mobile/*`: jalankan `node server/build-mobile.mjs`, jalanka
 ## 6. Peta singkat kode
 
 **Server (`server/worker.js`):**
-- Rute ada di objek `R` di handler `fetch` (contoh `"GET /api/notif": ["all", () => getNotif(env, me)]`). Peran: `all`, `content`, `design`, `video`, `aigc`, `lead`. Rute v1.7 memakai prefix `/api/v17/*`.
+- Rute ada di objek `R` di handler `fetch` (contoh `"GET /api/notif": ["all", () => getNotif(env, me)]`). Peran: `all`, `content`, `design`, `video`, `aigc`, `lead`. Rute v1.7/v1.8 memakai prefix `/api/v17/*`; upload file binary `POST /api/v17/request/done-file` dan unduhan publik `GET /f/:id/:name` ditangani langsung di `fetch()` sebelum parsing JSON.
 - `/m/*` disajikan oleh `serveMobile()` dari `MOBILE_FILES` (tanpa login).
 - Login: `POST /api/login` → token HMAC. Header `Authorization: Bearer <token>`.
 - Notifikasi: `notify()` menyimpan ke KV `notif:<username>` lalu memanggil `pushTo()` (Web Push tanpa payload, VAPID ES256; kunci dibuat otomatis di KV `push:vapid`). Jenis: `mention`, `comment`, `reply`, `react`, `request`, `epnew`, `ep`, `system` (khusus Ray).
 - Langganan push per akun: KV `push:<username>` (endpoint + preferensi per jenis).
 - Request baru dan slide EP baru dideteksi saat cron (`notifyNewRequests`, `notifyNewEp`), hanya ke Ray.
-- Approval: `POST /api/request/decision` (`APPROVE`/`PENDING`/`REJECT`), `POST /api/ep/decision` (`OKE`/`REVISI` + `note` wajib untuk revisi).
+- Approval: `POST /api/request/decision` (`APPROVE`/`PENDING`/`REJECT`; `APPROVE` otomatis set kolom H `PROGRESS`), `POST /api/ep/decision` (`OKE`/`REVISI` + `note` wajib untuk revisi).
 
 **Versi HP (`mobile/`):**
 - `app.js`: state di objek `ui`, tampilan dirender ulang lewat `render()`. Tab: Notifikasi, Approval (hanya Ray), Akun.
@@ -88,9 +92,9 @@ Setelah memperbaiki `mobile/*`: jalankan `node server/build-mobile.mjs`, jalanka
 
 **Aplikasi laptop (`widget/`):**
 - Rilis: naikkan `version` di `widget/package.json`, merge ke `main`, push. GitHub Actions (`.github/workflows/release.yml`) membuat rilis.
-- Halaman baru v1.7 di `widget/renderer/app.js` (jendela penuh): `kpi` (semua akun), `health`, `setup`, `notes` (grup KHUSUS RAY). Menu "Dashboard tim" di sidebar Ray dihapus sejak v1.7.2 (kontennya sudah ada di Ringkasan + KPI tim saat ini; anggota tim tetap punya "Input KPI", dan mode ringkas Ray tetap punya tab Dashboard). Banner update otomatis tampil di kedua mode (`#updBanner`).
+- Halaman jendela penuh di `widget/renderer/app.js`: `home`, `feed`, `request` (split view + upload file output), `input` (tim saja), `kpi`, `ep`, `cal` (kalender bulanan 7 kolom), `ig`, `health`, `setup`, `notes` (grup KHUSUS RAY), `team`, `games` (Ruang santai offline), `accounts`, `settings`. Banner update otomatis tampil di kedua mode (`#updBanner`).
 - Renderer punya CSP ketat: dilarang atribut `style="..."` di HTML. Pakai class CSS atau `data-css` + `applyCss()`.
 
 ## 7. Panduan pengguna
 
-`PANDUAN.md` di root repo berisi panduan lengkap untuk tim (setup Lark, Google, Instagram/Meta, versi HP, fitur v1.7, dan auto-deploy Worker). Perbarui kalau ada fitur yang berubah.
+`PANDUAN.md` di root repo berisi panduan lengkap untuk tim (setup Lark, Google, Instagram/Meta, versi HP, fitur v1.7 dan v1.8, serta auto-deploy Worker). Perbarui kalau ada fitur yang berubah.

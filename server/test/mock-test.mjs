@@ -37,17 +37,18 @@ write(`${KPI}!A51:G51`, [[4, "Rifqi", "AIGC", [{ type: "text", text: "Produksi "
 // Instagram tiruan (v1.4)
 const igCalls = [];
 const NOWS = Date.now();
-const iso = (msAgo) => new Date(NOWS - msAgo).toISOString().replace(/\.\d+Z$/, "+0000");
+const WIB_YM = new Date(NOWS + 7 * 3600e3).toISOString().slice(0, 7);
+const iso = (msAgo) => (typeof msAgo === "string" ? msAgo : new Date(NOWS - msAgo).toISOString().replace(/\.\d+Z$/, "+0000"));
 const IG = {
   "tok-aab-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": { id: "1781", username: "agensianakbangsa", followers: 19400,
     media: [
-      { id: "m1", shortcode: "DfPH3bSB2uY", media_type: "VIDEO", media_product_type: "REELS", ago: 3 * 864e5, views: 1300, reach: 1100, likes: 21, comments: 3, shares: 1, saved: 2 },
-      { id: "m2", shortcode: "DgNEWaaaaa1", media_type: "CAROUSEL_ALBUM", media_product_type: "FEED", ago: 864e5, views: null, reach: 500, likes: 30, comments: 4, shares: 2, saved: 5 },
-      { id: "m3", shortcode: "DgCOLLAB001", media_type: "VIDEO", media_product_type: "REELS", ago: 2 * 864e5, views: 800, reach: 700, likes: 10, comments: 1, shares: 0, saved: 0 },
+      { id: "m1", shortcode: "DfPH3bSB2uY", media_type: "VIDEO", media_product_type: "REELS", ago: `${WIB_YM}-01T02:00:00+0000`, views: 1300, reach: 1100, likes: 21, comments: 3, shares: 1, saved: 2 },
+      { id: "m2", shortcode: "DgNEWaaaaa1", media_type: "CAROUSEL_ALBUM", media_product_type: "FEED", ago: `${WIB_YM}-01T03:00:00+0000`, views: null, reach: 500, likes: 30, comments: 4, shares: 2, saved: 5 },
+      { id: "m3", shortcode: "DgCOLLAB001", media_type: "VIDEO", media_product_type: "REELS", ago: `${WIB_YM}-01T04:00:00+0000`, views: 800, reach: 700, likes: 10, comments: 1, shares: 0, saved: 0 },
       { id: "m4", shortcode: "DgLASTMONTH", media_type: "VIDEO", media_product_type: "REELS", ago: 40 * 864e5, views: 90, reach: 80, likes: 1, comments: 0, shares: 0, saved: 0 },
     ] },
   "tok-nus-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": { id: "1782", username: "nusantara.mcn", followers: 6452,
-    media: [{ id: "m3", shortcode: "DgCOLLAB001", media_type: "VIDEO", media_product_type: "REELS", ago: 2 * 864e5, views: 800, reach: 700, likes: 10, comments: 1, shares: 0, saved: 0 }] },
+    media: [{ id: "m3", shortcode: "DgCOLLAB001", media_type: "VIDEO", media_product_type: "REELS", ago: `${WIB_YM}-01T04:00:00+0000`, views: 800, reach: 700, likes: 10, comments: 1, shares: 0, saved: 0 }] },
 };
 IG["tok-big-gggggggggggggggggggggggggggggggggggggggggggg"] = { id: "1799", username: "nusantara.mcn", followers: 6452,
   media: Array.from({ length: 30 }, (_, i) => ({ id: "b" + i, shortcode: "DgBIG" + String(i).padStart(6, "0"), media_type: i % 5 ? "VIDEO" : "CAROUSEL_ALBUM", media_product_type: i % 5 ? "REELS" : "FEED", ago: (1 + i * 0.7) * 864e5, views: 100 + i, reach: 90 + i, likes: i, comments: 1, shares: 0, saved: 0, broken: i === 2 })) };
@@ -161,12 +162,18 @@ globalThis.fetch = async (url, opts = {}) => {
 };
 
 const kv = new Map();
+const kvMeta = new Map();
 const WORK_TIME = Date.UTC(2026, 10, 25, 3, 0); // Rabu 10.00 WIB
 let kvPuts = 0;
 const kvWrites = () => kvPuts;
 const env = {
   LARK_APP_ID: "cli_test", LARK_APP_SECRET: "secret", ADMIN_PASSWORD: "admin-rahasia-123",
-  STORE: { get: async (k, t) => { const v = kv.get(k); return v === undefined ? null : t === "json" ? JSON.parse(v) : v; }, put: async (k, v) => { kvPuts++; kv.set(k, v); }, delete: async (k) => { kv.delete(k); } },
+  STORE: {
+    get: async (k, t) => { const v = kv.get(k); return v === undefined ? null : t === "json" ? JSON.parse(v) : v; },
+    getWithMetadata: async (k) => ({ value: kv.get(k) ?? null, metadata: kvMeta.get(k) ?? null }),
+    put: async (k, v, o) => { kvPuts++; kv.set(k, v); if (o && o.metadata) kvMeta.set(k, o.metadata); else kvMeta.delete(k); },
+    delete: async (k) => { kv.delete(k); kvMeta.delete(k); },
+  },
 };
 let TOK = "";
 const call = async (method, path, body, token = TOK) => {
@@ -961,6 +968,76 @@ assert.equal(r.data.versions.find((x) => x.username === "aqil").version, "1.5.2"
   assert.ok(perRun <= 3, "tulis KV per cron 10 menit: " + perRun);
   assert.ok(perHourly <= 4, "tulis KV per cron menit 00: " + perHourly);
   console.log(`v1.7: tulis KV per cron biasa ${perRun}, per cron menit 00 ${perHourly}`);
+}
+
+// 25. v1.8: APPROVE otomatis set kolom H jadi PROGRESS, dan upload file output request
+{
+  write(`${REQ}!A9:I9`, [[8, "01 Desember 2026", "DINA", "Banner Promo Akhir Tahun", "05 Desember 2026", null, null, null, null]]);
+  kv.delete("cache");
+  await call("POST", "/api/refresh");
+  const st0 = (await call("GET", "/api/state")).data;
+  const req8 = st0.requests.find((x) => x.row === 9);
+  assert.ok(req8 && req8.status === "new");
+  // Approve -> kolom G = APPROVE, kolom H = PROGRESS
+  r = await call("POST", "/api/request/decision", { row: req8.row, id: req8.id, decision: "APPROVE" });
+  assert.equal(r.status, 200);
+  assert.deepEqual(read(`${REQ}!G9:H9`)[0], ["APPROVE", "PROGRESS"]);
+  const st1 = (await call("GET", "/api/state")).data;
+  assert.equal(st1.requests.find((x) => x.row === 9).status, "progress");
+  // Ubah ke PENDING -> kolom H yang tadi PROGRESS kembali kosong
+  r = await call("POST", "/api/request/decision", { row: req8.row, id: req8.id, decision: "PENDING" });
+  assert.equal(r.status, 200);
+  assert.deepEqual(read(`${REQ}!G9:H9`)[0], ["PENDING", ""]);
+  // Approve lagi sebelum tim upload file
+  await call("POST", "/api/request/decision", { row: req8.row, id: req8.id, decision: "APPROVE" });
+  assert.deepEqual(read(`${REQ}!G9:H9`)[0], ["APPROVE", "PROGRESS"]);
+  // Upload file PDF sebagai output request
+  const pdfBytes = new TextEncoder().encode("%PDF-1.4\ncontoh banner");
+  const upRes = await worker.fetch(new Request("https://x.workers.dev/api/v17/request/done-file", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${T.zahra}`,
+      "Content-Type": "application/pdf",
+      "X-Req-Row": String(req8.row),
+      "X-Req-Id": req8.id,
+      "X-File-Name": encodeURIComponent("Banner Promo 12.12.pdf"),
+    },
+    body: pdfBytes,
+  }), env, {});
+  assert.equal(upRes.status, 200);
+  const upData = await upRes.json();
+  assert.match(upData.link, /^https:\/\/x\.workers\.dev\/f\/[a-f0-9]{24}\/Banner_Promo_12\.12\.pdf$/);
+  assert.deepEqual(read(`${REQ}!F9:H9`)[0], [upData.link, "APPROVE", "DONE"]);
+  // Buka link file tanpa login (untuk divisi lain yang buka Lark)
+  const dlRes = await worker.fetch(new Request(upData.link), env, {});
+  assert.equal(dlRes.status, 200);
+  assert.equal(dlRes.headers.get("Content-Type"), "application/pdf");
+  assert.match(dlRes.headers.get("Content-Disposition"), /^inline;/);
+  assert.equal(dlRes.headers.get("X-Content-Type-Options"), "nosniff");
+  assert.equal(new TextDecoder().decode(await dlRes.arrayBuffer()), "%PDF-1.4\ncontoh banner");
+  // File HTML harus dipaksa attachment + octet-stream (anti XSS)
+  write(`${REQ}!A10:I10`, [[9, "01 Desember 2026", "DINA", "File SVG Test", null, null, "APPROVE", "PROGRESS", null]]);
+  kv.delete("cache");
+  await call("POST", "/api/refresh");
+  const req9 = (await call("GET", "/api/state")).data.requests.find((x) => x.row === 10);
+  const upHtml = await worker.fetch(new Request("https://x.workers.dev/api/v17/request/done-file", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${T.aqil}`, "Content-Type": "text/html", "X-Req-Row": "10", "X-Req-Id": req9.id, "X-File-Name": "test.html" },
+    body: new TextEncoder().encode("<script>alert(1)</script>"),
+  }), env, {});
+  assert.equal(upHtml.status, 200);
+  const dlHtml = await worker.fetch(new Request((await upHtml.json()).link), env, {});
+  assert.equal(dlHtml.headers.get("Content-Type"), "application/octet-stream");
+  assert.match(dlHtml.headers.get("Content-Disposition"), /^attachment;/);
+  // File tidak ditemukan -> 404
+  assert.equal((await worker.fetch(new Request("https://x.workers.dev/f/000000000000000000000000/nope.pdf"), env, {})).status, 404);
+  // Content-Length > 20 MB -> 413
+  const bigRes = await worker.fetch(new Request("https://x.workers.dev/api/v17/request/done-file", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${T.aqil}`, "Content-Type": "application/pdf", "Content-Length": String(25 * 1024 * 1024), "X-Req-Row": "10", "X-Req-Id": req9.id, "X-File-Name": "besar.pdf" },
+    body: new Uint8Array([1]),
+  }), env, {});
+  assert.equal(bigRes.status, 413);
 }
 
 console.log("SEMUA TES LULUS. Panggilan Lark tiruan:", calls.length);

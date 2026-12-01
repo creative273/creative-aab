@@ -45,6 +45,11 @@ export default {
       if (url.pathname === "/") return cors(json({ ok: true, app: "creative-aab", auth: "accounts" }));
       if (url.pathname === "/m" ) return Response.redirect(`${url.origin}/m/`, 301);
       if (url.pathname.startsWith("/m/") && request.method === "GET") return serveMobile(url.pathname);
+      if (url.pathname.startsWith("/f/") && request.method === "GET") return serveReqFile(env, url.pathname);
+      if (request.method === "POST" && url.pathname === "/api/v17/request/done-file") {
+        const me = await authenticate(env, request);
+        return cors(json(await requestDoneFile(env, request, url, me)));
+      }
       const body = request.method === "POST" ? await request.json().catch(() => ({})) : {};
       const route = `${request.method} ${url.pathname}`;
       if (route === "POST /api/login") return cors(json(await login(env, body)));
@@ -1011,7 +1016,7 @@ export function parseRequests(rows) {
       decision: decisionOf(r[6]),
       approved: decisionOf(r[6]) === "APPROVE",
       progress,
-      status: progress === "DONE" ? "done" : progress ? "pending" : "new",
+      status: progress === "DONE" ? "done" : progress.includes("PROGRESS") ? "progress" : progress ? "pending" : "new",
     });
   });
   return out;
@@ -1203,6 +1208,67 @@ async function requestDone(env, body, me) {
   return { ok: true };
 }
 
+const REQ_FILE_MAX = 20 * 1024 * 1024; // 20 MB (di bawah batas 25 MiB KV dan nyaman untuk Worker)
+const REQ_FILE_TTL = 90 * 86400; // simpan 90 hari di KV
+
+function safeFileName(raw) {
+  let s = "";
+  try { s = decodeURIComponent(String(raw || "")); } catch { s = String(raw || ""); }
+  s = s.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").replace(/\s+/g, "_").replace(/^_+|_+$/g, "");
+  return (s || "output").slice(0, 120);
+}
+
+async function requestDoneFile(env, request, url, me) {
+  const cfg = await getConfig(env);
+  const rowNum = Number(request.headers.get("X-Req-Row"));
+  const reqId = clean(request.headers.get("X-Req-Id"));
+  const row = await checkRequestRow(env, cfg, { row: rowNum, id: reqId });
+  const len = Number(request.headers.get("Content-Length") || 0);
+  if (len > REQ_FILE_MAX) throw fail("Ukuran file maksimal 20 MB. Untuk file lebih besar, unggah ke Drive/Canva lalu tempel linknya.", 413);
+  const buf = await request.arrayBuffer();
+  if (!buf || !buf.byteLength) throw fail("File kosong.");
+  if (buf.byteLength > REQ_FILE_MAX) throw fail("Ukuran file maksimal 20 MB. Untuk file lebih besar, unggah ke Drive/Canva lalu tempel linknya.", 413);
+  const name = safeFileName(request.headers.get("X-File-Name") || "output");
+  const rawType = clean(request.headers.get("Content-Type")).split(";")[0].toLowerCase();
+  const type = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(rawType) ? rawType : "application/octet-stream";
+  const id = [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  await env.STORE.put(`v17:file:${id}`, buf, {
+    expirationTtl: REQ_FILE_TTL,
+    metadata: { name, type, size: buf.byteLength, by: me.username, at: new Date().toISOString() },
+  });
+  const link = `${url.origin}/f/${id}/${encodeURIComponent(name)}`;
+  await writeRanges(env, cfg, [
+    { range: `${cfg.requestId}!F${row}:F${row}`, values: [[link]] },
+    { range: `${cfg.requestId}!H${row}:H${row}`, values: [["DONE"]] },
+  ]);
+  await logActivity(env, me, `Request selesai (baris ${row}, file ${name})`, { text: `menyelesaikan request${await requestLabel(env, row)}`, icon: "done" });
+  await refresh(env, { force: true }).catch(() => {});
+  return { ok: true, link, name, size: buf.byteLength };
+}
+
+async function serveReqFile(env, pathname) {
+  const m = pathname.match(/^\/f\/([a-f0-9]{24})(?:\/([^/]+))?$/);
+  if (!m) return new Response("File tidak ditemukan.", { status: 404 });
+  const res = await env.STORE.getWithMetadata(`v17:file:${m[1]}`, { type: "arrayBuffer" });
+  if (!res || !res.value) return new Response("File tidak ditemukan atau sudah kedaluwarsa.", { status: 404 });
+  const meta = res.metadata || {};
+  const name = safeFileName(meta.name || m[2] || "file");
+  const rawType = String(meta.type || "application/octet-stream").toLowerCase();
+  // Jangan pernah sajikan HTML/SVG/JS sebagai inline untuk mencegah XSS di domain Worker.
+  const safeInline = /^image\/(png|jpeg|jpg|webp|gif)$/.test(rawType) || rawType === "application/pdf";
+  const contentType = safeInline ? rawType : "application/octet-stream";
+  const disp = safeInline ? "inline" : "attachment";
+  return new Response(res.value, {
+    status: 200,
+    headers: {
+      "Content-Type": contentType,
+      "Content-Disposition": `${disp}; filename="${name}"; filename*=UTF-8''${encodeURIComponent(name)}`,
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "private, max-age=86400",
+    },
+  });
+}
+
 // ---------- Keputusan Ray: APPROVE / PENDING / REJECT di kolom G ----------
 
 const DECISIONS = ["APPROVE", "PENDING", "REJECT"];
@@ -1216,8 +1282,21 @@ async function requestDecision(env, body, me) {
   const decision = clean(body.decision).toUpperCase();
   if (!DECISIONS.includes(decision)) throw fail("Keputusan harus APPROVE, PENDING, atau REJECT.");
   const cfg = await getConfig(env);
-  const row = await checkRequestRow(env, cfg, body);
-  await writeRanges(env, cfg, [{ range: `${cfg.requestId}!G${row}:G${row}`, values: [[decision]] }]);
+  const row = Number(body.row);
+  if (!Number.isInteger(row) || row < 2) throw fail("Baris request tidak valid.");
+  const [curD, curH] = await readRanges(env, cfg, [`${cfg.requestId}!D${row}:D${row}`, `${cfg.requestId}!H${row}:H${row}`]);
+  const info = clean((curD[0] || [])[0]);
+  if (!info || `${row}:${hash(info)}` !== body.id) {
+    throw fail("Isi request di baris ini sudah berubah di sheet. Muat ulang widget lalu coba lagi.", 409);
+  }
+  const curProg = clean((curH[0] || [])[0]).toUpperCase();
+  const writes = [{ range: `${cfg.requestId}!G${row}:G${row}`, values: [[decision]] }];
+  if (decision === "APPROVE" && curProg !== "DONE") {
+    writes.push({ range: `${cfg.requestId}!H${row}:H${row}`, values: [["PROGRESS"]] });
+  } else if (decision !== "APPROVE" && curProg === "PROGRESS") {
+    writes.push({ range: `${cfg.requestId}!H${row}:H${row}`, values: [[""]] });
+  }
+  await writeRanges(env, cfg, writes);
   await logActivity(env, me, `Request baris ${row}: ${decision}`, null);
   await refresh(env, { force: true }).catch(() => {});
   return { ok: true, decision };
@@ -2129,6 +2208,7 @@ function metered(env) {
     __metered: true,
     STORE: {
       get: (...a) => S.get(...a),
+      getWithMetadata: (...a) => (S.getWithMetadata ? S.getWithMetadata(...a) : S.get(...a).then((value) => ({ value, metadata: null }))),
       put: (...a) => { HC.kv++; return S.put(...a); },
       delete: (...a) => S.delete(...a),
       list: (...a) => S.list(...a),
@@ -2692,7 +2772,7 @@ function json(obj, status = 200) {
 
 function cors(res) {
   res.headers.set("Access-Control-Allow-Origin", "*");
-  res.headers.set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-App-Version");
+  res.headers.set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-App-Version, X-Req-Row, X-Req-Id, X-File-Name");
   res.headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   return res;
 }

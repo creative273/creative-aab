@@ -118,9 +118,15 @@ globalThis.fetch = async (url, opts = {}) => {
 };
 
 const kv = new Map();
+const kvMeta = new Map();
 const env = {
   LARK_APP_ID: "cli_test", LARK_APP_SECRET: "secret", ADMIN_PASSWORD: "admin-rahasia-123", GOOGLE_SA: JSON.stringify(SA),
-  STORE: { get: async (k, t) => { const v = kv.get(k); return v === undefined ? null : t === "json" ? JSON.parse(v) : v; }, put: async (k, v) => { kv.set(k, v); }, delete: async (k) => { kv.delete(k); } },
+  STORE: {
+    get: async (k, t) => { const v = kv.get(k); return v === undefined ? null : t === "json" ? JSON.parse(v) : v; },
+    getWithMetadata: async (k) => ({ value: kv.get(k) ?? null, metadata: kvMeta.get(k) ?? null }),
+    put: async (k, v, o) => { kv.set(k, v); if (o && o.metadata) kvMeta.set(k, o.metadata); else kvMeta.delete(k); },
+    delete: async (k) => { kv.delete(k); kvMeta.delete(k); },
+  },
 };
 const call = async (method, path, body, key = "kunci-tim") => {
   const res = await worker.fetch(new Request("https://x.workers.dev" + path, { method, headers: { "X-Team-Key": key, "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined }), env, {});

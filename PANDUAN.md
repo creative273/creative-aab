@@ -121,6 +121,12 @@ Halaman baru di versi 1.7 dibuka dari **jendela penuh**. Menu lama "Dashboard ti
 
   Deploy juga bisa dijalankan manual kapan saja lewat tab **Actions → Deploy Worker → Run workflow**. Variabel dan secret Worker di Cloudflare (`LARK_APP_ID`, `LARK_APP_SECRET`, `ADMIN_PASSWORD`, `GOOGLE_SA`) tidak ikut terhapus saat deploy.
 
+## Pembaruan versi 1.8
+
+- **Approve request otomatis jadi `PROGRESS` di Lark:** saat Ray memilih **Approve** di request creative, server menulis `APPROVE` ke kolom G (`Remark Creative`) sekaligus otomatis mengisi `PROGRESS` di kolom H (`PROGRESS`), kecuali statusnya sudah `DONE`. Jika Ray mengubah keputusan dari Approve ke Pending atau Reject, kolom H yang sebelumnya `PROGRESS` dikosongkan lagi.
+- **Upload file hasil request (selain link):** di bagian **Selesaikan request**, tim bisa memilih tab **Tempel link** atau **Upload file**. File hingga **20 MB** (gambar, PDF, ZIP, dokumen, dll) diunggah langsung lewat server Worker (disimpan aman 90 hari), lalu tautan unduhannya otomatis ditulis ke kolom F (`Output`) dan kolom H (`PROGRESS`) diubah jadi `DONE`. File lebih dari 20 MB tetap bisa dikirim lewat tab **Tempel link** (Google Drive/Canva).
+- **Ruang santai (3 game offline):** menu baru **Ruang santai** di sidebar jendela penuh (untuk semua akun) berisi **Kejar Deadline**, **2048 Creative**, dan **Snake Neon**. Berjalan 100% lokal di laptop tanpa internet dan tanpa memakan kuota server; skor rekor disimpan lokal. Saat koneksi internet atau server sedang putus, muncul juga tombol pintas **Main game offline**.
+
 ## Akun dan akses
 
 | Akun | Akses |
@@ -207,10 +213,10 @@ Yang terjadi setelah terhubung:
 1. Divisi lain mengisi tab REQUEST CREATIVE seperti biasa.
 2. Request yang kolom G (Remark Creative) masih kosong hanya muncul di widget Ray, dengan label "Belum diputuskan". Ray mendapat pop-up untuk request ini.
 3. Ray membuka request, lalu memilih **Approve**, **Pending**, atau **Reject**. Pilihan ditulis ke kolom G.
-   - **Approve:** request muncul di widget tim, dan tim mendapat pop-up paling lambat 10 menit kemudian.
+   - **Approve:** kolom H (`PROGRESS`) otomatis diisi `PROGRESS`, request muncul di widget tim, dan tim mendapat pop-up paling lambat 10 menit kemudian.
    - **Pending** dan **Reject:** request tidak muncul di widget tim. Tetap terlihat di widget Ray (filter Pending atau Reject) dan keputusannya bisa diubah kapan saja.
-   - Kalau Ray mengubah keputusan request yang sudah di-approve, request itu hilang lagi dari widget tim.
-4. Setelah selesai, tim menempel link output lalu klik **Tandai selesai**. Link masuk ke kolom Output dan PROGRESS menjadi DONE. Output hanya bisa berupa link.
+   - Kalau Ray mengubah keputusan request yang sudah di-approve, request itu hilang lagi dari widget tim dan kolom H yang sebelumnya `PROGRESS` dikosongkan kembali.
+4. Setelah selesai, tim bisa memilih **Tempel link** (Canva, Drive, dll) atau **Upload file** (hingga 20 MB langsung dari laptop), lalu klik **Tandai selesai**. Link hasil (atau link file terupload) masuk ke kolom Output dan PROGRESS menjadi DONE.
 
 ## Berhenti memakai
 
