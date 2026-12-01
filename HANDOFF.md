@@ -40,8 +40,7 @@ WITH_GOOGLE=1 WITH_IG=1 WITH_FEED=1 WITH_MOBILE=1 WITH_V17=1 node test/dev-serve
 
 ## 4. Status sekarang (1 Des 2026)
 
-- Rilis laptop terakhir di `main`: **v1.7.4** (`3e8f443`, sudah terbit di GitHub Releases; Worker produksi sudah terdeploy otomatis via GitHub Actions).
-- Branch kerja aktif: **`v1.8`** (siap uji/rilis ke `main` setelah Ray memberi perintah "rilis"; `widget/package.json` di `1.8.0`).
+- Rilis laptop terakhir di `main`: **v1.8.0** (sudah terbit di GitHub Releases; Worker produksi sudah terdeploy otomatis via GitHub Actions).
 - Tag cadangan rollback: **`v1.6.2-stable`** (commit `097f95d`, isi v1.6.2 termasuk diagnosa layar hitam versi HP).
 - Ringkasan rilis **v1.7.0** sampai **v1.7.4** yang sudah di `main`:
   1. **KPI Tim Saat Ini** (`/api/v17/kpi`, `/api/v17/kpi/refresh`): baca read-only dari sheet Lark tab pertama `A46:I67`, cache di KV `v17:kpi:sheet`, kartu KPI 2x2 (`parseKpiBlocks`, `kpiCards`) + toggle **Kartu / Tabel asli**.
@@ -49,7 +48,7 @@ WITH_GOOGLE=1 WITH_IG=1 WITH_FEED=1 WITH_MOBILE=1 WITH_V17=1 node test/dev-serve
   3. **Panel Kesehatan & Kuota** (`/api/v17/health`, `/api/v17/health/check`, khusus Ray), **Setup Bulan Baru 1 Halaman** (`/api/v17/setup/validate`, `/api/v17/setup/apply`, `/api/v17/snapshots`), dan **Catatan Lead Privat** (`/api/v17/lead-notes*`).
   4. **Auto-deploy Worker**: `server/wrangler.toml` + `.github/workflows/deploy-worker.yml` (3 secret GitHub sudah terisi dan teruji).
   5. **Penyederhanaan & tampilan baru (v1.7.2 sampai v1.7.4)**: hapus duplikat "Dashboard tim" di sidebar Ray, hapus form link sheet duplikat di Pengaturan, tambah `README.md`, rombak **Kalender Konten** jadi kalender bulanan 7 kolom + chip `T/E/P`, dan rombak **Request Creative** jadi Split View 2 panel + stat card + pencarian.
-- Perubahan di branch **`v1.8`** (belum di `main`):
+- Perubahan di rilis **v1.8.0**:
   1. **Approve otomatis ke `PROGRESS` di Lark:** `requestDecision()` di `server/worker.js` ikut mengisi kolom H (`PROGRESS`) menjadi `"PROGRESS"` saat `APPROVE` (kecuali sudah `"DONE"`), dan mengosongkannya lagi bila keputusan diubah dari `APPROVE` ke `PENDING`/`REJECT`. `parseRequests()` mengenali `PROGRESS` sebagai `status: "progress"` (badge biru **Progress** di widget).
   2. **Upload file hasil request:** `POST /api/v17/request/done-file` menerima binary mentah hingga **20 MB** (header `X-Req-Row`, `X-Req-Id`, `X-File-Name`), menyimpannya ke KV `v17:file:<24-hex>` dengan TTL 90 hari + metadata, menulis link `https://<worker>/f/<id>/<nama>` ke kolom F (`Output`) dan `"DONE"` ke kolom H (`PROGRESS`). Rute publik `GET /f/:id/:name` menyajikan gambar/PDF secara `inline` dan memaksa tipe lain (termasuk HTML/SVG/JS) menjadi `application/octet-stream` + `Content-Disposition: attachment` + `X-Content-Type-Options: nosniff`.
   3. **Ruang santai (3 game offline):** tab `games` di jendela penuh (`Kejar Deadline`, `2048 Creative`, `Snake Neon`) dengan rekor lokal di `localStorage` (`aab_game_best`), 0 panggilan jaringan/KV, serta tombol pintas **Main game offline** di `stateBlock()` saat error koneksi.
