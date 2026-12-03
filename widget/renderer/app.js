@@ -2381,6 +2381,15 @@ async function loadIg({ sync = false } = {}) {
 }
 
 function igSum(daily, days, key) { return days.reduce((a, d) => a + ((daily[d] || {})[key] || 0), 0); }
+function igMonthDays(now) {
+  const y = now.getFullYear(), m = now.getMonth(), td = now.getDate();
+  const cur = Array.from({ length: td }, (_, i) => isoDay(new Date(y, m, i + 1)));
+  const prevLast = new Date(y, m, 0).getDate();
+  const prevLen = Math.min(td, prevLast);
+  const prev = Array.from({ length: prevLen }, (_, i) => isoDay(new Date(y, m - 1, i + 1)));
+  const prevEnd = isoDay(new Date(y, m, 0));
+  return { cur, prev, prevEnd, label: `${BULAN_PANJANG[m]} ${y}`, shortLabel: `${BLN[m]} ${y}` };
+}
 
 function igView() {
   if (ui.igErr) return `<div class="page-card"><div class="pad"><p class="msg err">${esc(ui.igErr)}</p><button class="btn secondary" data-act="igRetry">Coba lagi</button></div></div>`;
@@ -2392,40 +2401,64 @@ function igView() {
     return `<div class="home"><div class="list-head flush">${seg}</div>
       <div class="page-card"><div class="pad"><p>Akun ${esc(acc)} belum dihubungkan ke Instagram.</p>${isLead() ? `<button class="btn" data-act="settings">Hubungkan di Pengaturan</button>` : "<p class='hint'>Minta Ray menghubungkannya di Pengaturan.</p>"}</div></div></div>`;
   }
+  const now = new Date();
+  const period = ui.igPeriod === "bulan" ? "bulan" : "7";
   const days7 = lastDays(7), prev7 = lastDays(14).slice(0, 7), days14 = lastDays(14);
+  const mon = igMonthDays(now);
+  const activeDays = period === "bulan" ? mon.cur : days7;
+  const prevDays = period === "bulan" ? mon.prev : prev7;
+  const sparkDays = period === "bulan" && mon.cur.length >= 4 ? mon.cur : days14;
+  const periodTag = period === "bulan" ? "Bulan ini" : "7 hari";
   const d = a.daily || {};
-  const f7 = (d[days7[0]] || {}).followers, fNow = a.followers;
-  const followDelta = f7 && fNow ? fNow - f7 : null;
+  const fNow = a.followers;
+  let fBase = null;
+  if (period === "bulan") {
+    const fCandidates = [mon.prevEnd, ...mon.cur];
+    const hit = fCandidates.find((x) => (d[x] || {}).followers);
+    fBase = hit ? d[hit].followers : null;
+  } else {
+    fBase = (d[days7[0]] || {}).followers || null;
+  }
+  const followDelta = fBase && fNow ? fNow - fBase : null;
   const stat = (label, key) => {
-    const now = igSum(d, days7, key), before = igSum(d, prev7, key);
-    const pct = before ? Math.round(((now - before) / before) * 100) : null;
-    return `<div class="kpi glass"><div class="kpi-top"><b>${label}</b> · 7 hari</div>
-      <div class="kpi-num">${short(now)}${pct !== null ? `<span class="delta${pct < 0 ? " down" : pct === 0 ? " zero" : ""}">${pct > 0 ? "+" : ""}${pct}%</span>` : ""}</div>
-      <svg class="spark" viewBox="0 0 200 34" preserveAspectRatio="none" aria-hidden="true"><path d="${sparkPath(days14.map((x) => (d[x] || {})[key] || 0))}" fill="none" stroke="var(--accent-2)" stroke-width="2"/></svg>
-      <div class="kpi-foot">${pct !== null ? `dibanding 7 hari sebelumnya (${short(before)})` : "data pembanding belum cukup"}</div></div>`;
+    const curVal = igSum(d, activeDays, key), before = igSum(d, prevDays, key);
+    const pct = before ? Math.round(((curVal - before) / before) * 100) : null;
+    const footCmp = period === "bulan"
+      ? `dibanding periode sama bulan lalu (${short(before)})`
+      : `dibanding 7 hari sebelumnya (${short(before)})`;
+    return `<div class="kpi glass"><div class="kpi-top"><b>${label}</b> · ${esc(periodTag)}</div>
+      <div class="kpi-num">${short(curVal)}${pct !== null ? `<span class="delta${pct < 0 ? " down" : pct === 0 ? " zero" : ""}">${pct > 0 ? "+" : ""}${pct}%</span>` : ""}</div>
+      <svg class="spark" viewBox="0 0 200 34" preserveAspectRatio="none" aria-hidden="true"><path d="${sparkPath(sparkDays.map((x) => (d[x] || {})[key] || 0))}" fill="none" stroke="var(--accent-2)" stroke-width="2"/></svg>
+      <div class="kpi-foot">${pct !== null ? footCmp : "data pembanding belum cukup"}</div></div>`;
   };
-  const vals = days14.map((x) => (d[x] || {}).views || 0);
+  const chartDays = period === "bulan" && mon.cur.length >= 2 ? mon.cur : days14;
+  const vals = chartDays.map((x) => (d[x] || {}).views || 0);
   const max = Math.max(1, ...vals);
+  const axisStep = chartDays.length > 20 ? 4 : chartDays.length > 10 ? 2 : 1;
+  const chartCss = `grid-template-columns:repeat(${chartDays.length},1fr);gap:${chartDays.length > 18 ? 3 : 6}px`;
   const media = (a.media || []).slice().sort((x, y) => Date.parse(y.timestamp) - Date.parse(x.timestamp));
   const range = ui.igRange || "7";
-  const now = new Date();
   const since = range === "bulan" ? new Date(now.getFullYear(), now.getMonth(), 1).getTime() : Date.now() - (range === "30" ? 30 : 7) * 864e5;
   const recent = media.filter((m) => Date.parse(m.timestamp) >= since);
   const top = recent.slice().sort((x, y) => (y.views ?? y.reach ?? 0) - (x.views ?? x.reach ?? 0)).slice(0, 6);
   const upd = a.updatedAt ? new Date(a.updatedAt) : null;
+  const periodSeg = `<div class="seg acc-seg" role="group" aria-label="Rentang ringkasan Instagram">
+    <button type="button" data-igperiod="7" aria-pressed="${period === "7"}">7 hari terakhir</button>
+    <button type="button" data-igperiod="bulan" aria-pressed="${period === "bulan"}">Bulan ini</button>
+  </div>`;
   return `<div class="home">
-    <div class="list-head flush">${seg}<span class="hint">@${esc(a.username)} · ${upd ? `diperbarui ${pad(upd.getHours())}.${pad(upd.getMinutes())}` : ""}${isLead() ? ` · <button class="linklike" data-act="igSync">Sinkron sekarang</button>` : ""}</span></div>
+    <div class="list-head flush"><div class="ig-head-l">${seg}${periodSeg}</div><span class="hint">@${esc(a.username)} · ${upd ? `diperbarui ${pad(upd.getHours())}.${pad(upd.getMinutes())}` : ""}${isLead() ? ` · <button class="linklike" data-act="igSync">Sinkron sekarang</button>` : ""}</span></div>
     ${a.error ? `<p class="msg err">Sinkron terakhir gagal: ${esc(a.error)}${isLead() ? " Hubungkan ulang token di Pengaturan." : ""}</p>` : ""}
     <div class="home-grid kpis">
-      <div class="kpi glass"><div class="kpi-top"><b>Followers</b></div><div class="kpi-num">${short(fNow)}${followDelta !== null ? `<span class="delta${followDelta < 0 ? " down" : followDelta === 0 ? " zero" : ""}">${followDelta > 0 ? "+" : ""}${nf(followDelta)} 7 hari</span>` : ""}</div>
+      <div class="kpi glass"><div class="kpi-top"><b>Followers</b></div><div class="kpi-num">${short(fNow)}${followDelta !== null ? `<span class="delta${followDelta < 0 ? " down" : followDelta === 0 ? " zero" : ""}">${followDelta > 0 ? "+" : ""}${nf(followDelta)} ${period === "bulan" ? "bulan ini" : "7 hari"}</span>` : ""}</div>
         <div class="kpi-foot push">${nf(a.mediaCount)} postingan</div></div>
       ${stat("Views", "views")}${stat("Reach", "reach")}${stat("Interaksi", "total_interactions")}
     </div>
     <div class="home-grid two">
       <section class="box glass">
-        <h2>Views per hari <small>${esc(fmtDate(days14[0]))} sampai ${esc(fmtDate(days14[13]))}</small></h2>
-        <div class="chart chart14" role="img" aria-label="Views akun per hari, 14 hari terakhir">${vals.map((v, i) => `<div class="bar-col" title="${esc(fmtDate(days14[i]))}: ${nf(v)}">${v ? `<i data-css="height:${Math.round((v / max) * 150)}px;background:var(--accent)"></i>` : ""}</div>`).join("")}</div>
-        <div class="axis chart14">${days14.map((x, i) => `<span>${i % 2 ? "" : esc(fmtDate(x).split(" ").slice(1).join(" "))}</span>`).join("")}</div>
+        <h2>Views per hari <small>${esc(fmtDate(chartDays[0]))} sampai ${esc(fmtDate(chartDays[chartDays.length - 1]))}</small></h2>
+        <div class="chart chart14" data-css="${chartCss}" role="img" aria-label="Views akun per hari">${vals.map((v, i) => `<div class="bar-col" title="${esc(fmtDate(chartDays[i]))}: ${nf(v)}">${v ? `<i data-css="height:${Math.round((v / max) * 150)}px;background:var(--accent)"></i>` : ""}</div>`).join("")}</div>
+        <div class="axis chart14" data-css="${chartCss}">${chartDays.map((x, i) => `<span>${i % axisStep === 0 || i === chartDays.length - 1 ? esc(fmtDate(x).split(" ").slice(1).join(" ")) : ""}</span>`).join("")}</div>
         <p class="hint">Views dan reach akun dari Instagram, bisa terlambat sampai 48 jam.</p>
       </section>
       <section class="box glass">
@@ -2455,6 +2488,7 @@ function bindIg() {
   on("igRetry", () => loadIg());
   on("igSync", () => { ui.ig = null; render(); loadIg({ sync: true }); });
   document.querySelectorAll("[data-igacc]").forEach((b) => b.addEventListener("click", () => { ui.igAcc = b.dataset.igacc; render(); }));
+  document.querySelectorAll("[data-igperiod]").forEach((b) => b.addEventListener("click", () => { ui.igPeriod = b.dataset.igperiod; render(); }));
   document.querySelectorAll("[data-igrange]").forEach((b) => b.addEventListener("click", () => { ui.igRange = b.dataset.igrange; render(); }));
   if (!ui.ig && !ui.igErr && !ui.igLoading) { ui.igLoading = true; loadIg().finally(() => { ui.igLoading = false; }); }
 }
