@@ -1,5 +1,5 @@
 // Uji server dengan Lark tiruan (tidak memanggil Lark asli).
-import worker, { parseRequests, shortcode, normalizeContent, parseSpreadsheetToken, colIndex, normDate, parseKpi, parseLatestYml } from "../worker.js";
+import worker, { parseRequests, shortcode, normalizeContent, parseSpreadsheetToken, parseWikiToken, colIndex, normDate, parseKpi, parseLatestYml } from "../worker.js";
 import assert from "node:assert/strict";
 
 const SHEET = "PSUosgLcFh58JftjSZclS4FwgLe";
@@ -147,6 +147,12 @@ globalThis.fetch = async (url, opts = {}) => {
     return new Response(JSON.stringify({ code: 0, tenant_access_token: "t-123", expire: 7200 }));
   }
   assert.equal(opts.headers.Authorization, "Bearer t-123");
+  if (u.pathname.endsWith("/wiki/v2/spaces/get_node")) {
+    const t = u.searchParams.get("token");
+    if (t === "WIKI_NOSCOPE") return new Response(JSON.stringify({ code: 99991672, msg: "Access denied. One of the following scopes is required: [wiki:wiki:readonly]" }));
+    if (t === "WIKI_DOCX") return ok({ node: { node_token: t, obj_token: "Doc123", obj_type: "docx" } });
+    return ok({ node: { node_token: t, obj_token: SHEET, obj_type: "sheet" } });
+  }
   if (u.pathname.endsWith("/sheets/query")) return ok({ sheets: [{ sheet_id: "x1", title: "KPI NOVEMBER 2026" }, { sheet_id: REPORT, title: "Creative Report Analytic" }, { sheet_id: REQ, title: "REQUEST CREATIVE" }] });
   if (u.pathname.endsWith("/values_batch_get")) {
     const ranges = u.searchParams.get("ranges").split(",");
@@ -1038,6 +1044,27 @@ assert.equal(r.data.versions.find((x) => x.username === "aqil").version, "1.5.2"
     body: new Uint8Array([1]),
   }), env, {});
   assert.equal(bigRes.status, 413);
+}
+
+// 26. v1.8.1: dukungan link sheet Lark di dalam Wiki (/wiki/...)
+{
+  const wikiUrl = "https://ksgffdqboz2b.sg.larksuite.com/wiki/OnMPwTdAIiDEOckZrh1l861mgve?sheet=DkyyeC";
+  assert.equal(parseWikiToken(wikiUrl), "OnMPwTdAIiDEOckZrh1l861mgve");
+  const vOk = await call("POST", "/api/v17/setup/validate", { larkUrl: wikiUrl, kpiUrl: "https://ksgffdqboz2b.sg.larksuite.com/wiki/OnMPwTdAIiDEOckZrh1l861mgve?sheet=x1" });
+  assert.equal(vOk.status, 200, JSON.stringify(vOk.data));
+  assert.equal(vOk.data.ready, true);
+  assert.notEqual(vOk.data.lark.status, "error");
+  assert.equal(vOk.data.lark.kpi.status, "ok");
+  // Terapkan via /api/config -> tersimpan sebagai spreadsheet_token asli (SHEET)
+  const cfgWiki = await call("POST", "/api/config", { url: wikiUrl });
+  assert.equal(cfgWiki.status, 200, JSON.stringify(cfgWiki.data));
+  assert.equal(JSON.parse(kv.get("config")).token, SHEET);
+  const vDoc = await call("POST", "/api/v17/setup/validate", { larkUrl: "https://ksgffdqboz2b.sg.larksuite.com/wiki/WIKI_DOCX" });
+  assert.equal(vDoc.data.lark.status, "error");
+  assert.match(vDoc.data.lark.message, /bukan spreadsheet/i);
+  const vNoScope = await call("POST", "/api/v17/setup/validate", { larkUrl: "https://ksgffdqboz2b.sg.larksuite.com/wiki/WIKI_NOSCOPE" });
+  assert.equal(vNoScope.data.lark.status, "error");
+  assert.match(vNoScope.data.lark.message, /wiki:wiki:readonly/);
 }
 
 console.log("SEMUA TES LULUS. Panggilan Lark tiruan:", calls.length);

@@ -14,6 +14,7 @@ Urutan setup: **A. Lark → B. Sheet → C. Cloudflare → D. Widget**. Cukup se
 2. **Features → Bot**, lalu aktifkan. Ini syarat supaya app bisa ditambahkan ke file sheet.
 3. **Permissions & Scopes**, tambahkan:
    - `sheets:spreadsheet`
+   - `wiki:wiki:readonly` (wajib kalau file sheet berada di dalam **Lark Wiki** dengan link `/wiki/...`; tambahkan juga app sebagai member Wiki Space tersebut)
 4. **Version Management & Release**: buat versi baru, lalu Publish. Kalau perlu approval admin, approve dulu.
 5. **Credentials & Basic Info**: catat **App ID**. App Secret jangan dikirim ke siapa pun. Nanti langsung ditempel di Cloudflare.
 

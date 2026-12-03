@@ -871,10 +871,35 @@ async function getConfig(env) {
   return cfg;
 }
 
+// Ubah link Lark /sheets/<token> atau /wiki/<node_token> menjadi spreadsheet_token.
+async function resolveSpreadsheetToken(env, url, label = "Link") {
+  const direct = parseSpreadsheetToken(url || "");
+  if (direct) return direct;
+  const wiki = parseWikiToken(url || "");
+  if (!wiki) throw fail(`${label} tidak dikenali. Tempel link sheet Lark yang berisi /sheets/... atau /wiki/...`);
+  let data;
+  try {
+    data = await lark(env, "GET", `/wiki/v2/spaces/get_node?token=${encodeURIComponent(wiki)}&obj_type=wiki`);
+  } catch (e) {
+    if (/\(99991672\)|\(99991679\)/.test(e.message)) {
+      throw fail("Link Wiki butuh izin baca Wiki di app Lark. Buka Lark Developer > Permissions & Scopes, aktifkan wiki:wiki:readonly lalu Publish versi baru.");
+    }
+    if (/\(131006\)|\(131008\)|\(1310213\)|\(91403\)/.test(e.message)) {
+      throw fail("App belum punya akses ke halaman Wiki ini. Tambahkan app sebagai member Wiki Space (atau lewat ⋯ > Add Apps pada halaman itu).");
+    }
+    throw e;
+  }
+  const node = data && data.node;
+  if (!node || !node.obj_token) throw fail("Halaman Wiki ini tidak ditemukan atau tidak punya token dokumen.");
+  if (node.obj_type && node.obj_type !== "sheet") {
+    throw fail(`Halaman Wiki ini bertipe "${node.obj_type}", bukan spreadsheet Lark.`);
+  }
+  return node.obj_token;
+}
+
 // Cek link sheet Lark tanpa menyimpan apa pun (dipakai setConfig dan Setup Bulan Baru v1.7).
 async function checkLark(env, url) {
-  const token = parseSpreadsheetToken(url || "");
-  if (!token) throw fail("Link tidak dikenali. Tempel link sheet Lark yang berisi /sheets/...");
+  const token = await resolveSpreadsheetToken(env, url, "Link");
   const meta = await lark(env, "GET", `/sheets/v3/spreadsheets/${token}/sheets/query`);
   const sheets = meta.sheets || [];
   const find = (title) => sheets.find((s) => (s.title || "").trim().toLowerCase() === title.toLowerCase());
@@ -2324,10 +2349,9 @@ export function parseKpi(values, firstRow = 46) {
 
 const rangeFirstRow = (range) => Number((String(range).match(/^[A-Z]+(\d+)/) || [])[1]) || 46;
 
-// Sumber KPI dari link (boleh berisi ?sheet=ID). Tanpa ID tab: tab pertama file itu.
-function kpiFromUrl(url) {
-  const token = parseSpreadsheetToken(url || "");
-  if (!token) throw fail("Link KPI tidak dikenali. Tempel link sheet Lark yang berisi /sheets/...");
+// Sumber KPI dari link (boleh /sheets/... atau /wiki/..., boleh berisi ?sheet=ID). Tanpa ID tab: tab pertama file itu.
+async function kpiFromUrl(env, url) {
+  const token = await resolveSpreadsheetToken(env, url, "Link KPI");
   const m = String(url).match(/[?&]sheet=([A-Za-z0-9]+)/);
   return { token, sheetId: m ? m[1] : "", sheetTitle: "", range: KPI_DEFAULT.range, manual: true, updatedAt: new Date().toISOString() };
 }
@@ -2523,7 +2547,7 @@ async function setupValidate(env, body) {
       // KPI: dari link KPI kalau diisi, kalau tidak tab pertama file Lark ini.
       let kpi;
       try {
-        let src = kpiUrl ? kpiFromUrl(kpiUrl) : { token: cfg.token, sheetId: (sheets[0] || {}).sheet_id || "", sheetTitle: (sheets[0] || {}).title || "", range: KPI_DEFAULT.range };
+        let src = kpiUrl ? await kpiFromUrl(env, kpiUrl) : { token: cfg.token, sheetId: (sheets[0] || {}).sheet_id || "", sheetTitle: (sheets[0] || {}).title || "", range: KPI_DEFAULT.range };
         if (src.token === cfg.token && src.sheetId) src.sheetTitle = (sheets.find((s) => s.sheet_id === src.sheetId) || {}).title || src.sheetTitle;
         if (!src.sheetId || !src.sheetTitle) src = await kpiResolve(env, src);
         const [vals] = await readRanges(env, { token: src.token }, [`${src.sheetId}!${src.range}`]);
@@ -2636,7 +2660,7 @@ async function setupApply(env, body) {
   }
   // 3. KPI Tim: link khusus kalau diisi, kalau tidak ikut tab pertama file Lark baru (lewat kpiFollow).
   if (kpiUrl) {
-    try { await env.STORE.put("v17:kpi:config", JSON.stringify(kpiFromUrl(kpiUrl))); } catch (e) { steps.push({ step: "kpi", status: "error", message: e.message }); }
+    try { await env.STORE.put("v17:kpi:config", JSON.stringify(await kpiFromUrl(env, kpiUrl))); } catch (e) { steps.push({ step: "kpi", status: "error", message: e.message }); }
   }
   if ((larkUrl || kpiUrl) && !steps.some((s) => s.step === "kpi")) {
     try {
@@ -2718,6 +2742,11 @@ async function nextEmptyRow(env, cfg, keyCol) {
 
 export function parseSpreadsheetToken(url) {
   const m = String(url).match(/\/sheets\/([A-Za-z0-9]+)/);
+  return m ? m[1] : null;
+}
+
+export function parseWikiToken(url) {
+  const m = String(url).match(/\/wiki\/([A-Za-z0-9_-]+)/);
   return m ? m[1] : null;
 }
 

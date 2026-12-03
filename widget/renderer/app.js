@@ -3946,7 +3946,7 @@ function setupView() {
       <h2>1. Tempel link file bulan baru</h2>
       <p class="hint">Kosongkan yang tidak berubah. Lark: tambahkan app ke file baru dulu (Add Apps). Google: bagikan file sebagai Editor ke email di bawah.</p>
       <label for="suLark">Link sheet Lark bulanan (Creative Report Analytic + REQUEST CREATIVE)</label>
-      <input type="url" id="suLark" value="${esc(f.suLark || "")}" placeholder="https://....larksuite.com/sheets/...">
+      <input type="url" id="suLark" value="${esc(f.suLark || "")}" placeholder="https://....larksuite.com/sheets/... atau /wiki/...">
       <label for="suCal">Link Content Calendar (Google Sheets)</label>
       <input type="url" id="suCal" value="${esc(f.suCal || "")}" placeholder="https://docs.google.com/spreadsheets/d/...">
       <label for="suEp">Link EP (Google Slides)</label>
@@ -3987,7 +3987,8 @@ function bindSetup() {
   on("suValidate", async () => {
     const body = suInputs();
     if (!body.larkUrl && !body.calendarUrl && !body.epUrl && !body.kpiUrl) return setMsg("Tempel minimal satu link.", "err");
-    if (body.larkUrl && !/\/sheets\//.test(body.larkUrl)) return setMsg("Link Lark harus berisi /sheets/.", "err");
+    if (body.larkUrl && !/\/(sheets|wiki)\//.test(body.larkUrl)) return setMsg("Link Lark harus berisi /sheets/ atau /wiki/.", "err");
+    if (body.kpiUrl && !/\/(sheets|wiki)\//.test(body.kpiUrl)) return setMsg("Link KPI Lark harus berisi /sheets/ atau /wiki/.", "err");
     Object.assign(ui.form, { suBusy: "validate", msg: "", suSteps: null }); render();
     try {
       const r = await api("/api/v17/setup/validate", body);
