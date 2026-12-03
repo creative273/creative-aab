@@ -808,6 +808,7 @@ html.light .note-cat.arahan { color: #8A5A00; }
 .cal-acc-tag { display: inline-block; font-size: 9.5px; font-weight: 800; letter-spacing: .04em; padding: 1px 5px; border-radius: 5px; line-height: 1.3; flex: none; }
 .cal-acc-tag.aab { background: color-mix(in srgb, var(--accent) 24%, transparent); color: var(--accent-2); }
 .cal-acc-tag.nus { background: color-mix(in srgb, #C9B6FF 26%, transparent); color: #C9B6FF; }
+.cal-acc-tag.col { background: var(--ok-bg); color: var(--ok-ink); }
 html.light .cal-acc-tag.nus { color: #5B3FC4; }
 .cal-ev-meta { font-size: 10.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cal-ev-title { font-size: 12px; font-weight: 600; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }

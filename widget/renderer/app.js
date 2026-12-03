@@ -2391,43 +2391,111 @@ function igMonthDays(now) {
   return { cur, prev, prevEnd, label: `${BULAN_PANJANG[m]} ${y}`, shortLabel: `${BLN[m]} ${y}` };
 }
 
+function igAccBadge(acc) {
+  if (!acc) return "";
+  const cls = acc === "COLLAB" ? "col" : acc === "NUSANTARA" ? "nus" : "aab";
+  const lbl = acc === "COLLAB" ? "COLLAB" : calAccTag(acc);
+  return `<span class="cal-acc-tag ${cls}">${esc(lbl)}</span> `;
+}
+function igFollowDelta(a, period, days7, mon) {
+  const d = (a && a.daily) || {};
+  const fNow = a && a.followers;
+  if (!fNow) return null;
+  let fBase = null;
+  if (period === "bulan") {
+    const hit = [mon.prevEnd, ...mon.cur].find((x) => (d[x] || {}).followers);
+    fBase = hit ? d[hit].followers : null;
+  } else {
+    fBase = (d[days7[0]] || {}).followers || null;
+  }
+  return fBase ? fNow - fBase : null;
+}
+function igCombine(accounts, period, days7, mon) {
+  const list = IG_ACCS.map((k) => [k, accounts[k]]).filter(([, v]) => v && v.connected);
+  if (!list.length) return { connected: false };
+  const daily = {};
+  const metrics = ["views", "reach", "total_interactions", "accounts_engaged"];
+  for (const [, a] of list) {
+    for (const [day, row] of Object.entries(a.daily || {})) {
+      const dst = (daily[day] ||= {});
+      for (const m of metrics) dst[m] = (dst[m] || 0) + (row[m] || 0);
+    }
+  }
+  const byKey = new Map();
+  const maxNum = (x, y) => (x === null || x === undefined ? y : y === null || y === undefined ? x : Math.max(x, y));
+  for (const [accName, a] of list) {
+    for (const m of a.media || []) {
+      const k = m.code || m.id;
+      const prev = byKey.get(k);
+      if (!prev) {
+        byKey.set(k, { ...m, _acc: accName });
+      } else {
+        byKey.set(k, {
+          ...prev,
+          _acc: prev._acc === accName ? accName : "COLLAB",
+          thumb: prev.thumb || m.thumb,
+          caption: prev.caption || m.caption,
+          views: maxNum(prev.views, m.views),
+          reach: maxNum(prev.reach, m.reach),
+          likes: maxNum(prev.likes, m.likes),
+          comments: maxNum(prev.comments, m.comments),
+          shares: maxNum(prev.shares, m.shares),
+          saved: maxNum(prev.saved, m.saved),
+        });
+      }
+    }
+  }
+  const deltas = list.map(([, a]) => igFollowDelta(a, period, days7, mon)).filter((x) => x !== null);
+  const errors = list.filter(([, a]) => a.error).map(([k, a]) => `${k}: ${a.error}`);
+  return {
+    connected: true,
+    isAll: true,
+    usernameLabel: list.map(([, a]) => `@${a.username}`).join(" + "),
+    followers: list.reduce((s, [, a]) => s + (a.followers || 0), 0),
+    mediaCount: list.reduce((s, [, a]) => s + (a.mediaCount || 0), 0),
+    updatedAt: Math.max(0, ...list.map(([, a]) => a.updatedAt || 0)) || null,
+    error: errors.join(" | "),
+    daily,
+    media: [...byKey.values()],
+    followDelta: deltas.length ? deltas.reduce((s, v) => s + v, 0) : null,
+  };
+}
+
 function igView() {
   if (ui.igErr) return `<div class="page-card"><div class="pad"><p class="msg err">${esc(ui.igErr)}</p><button class="btn secondary" data-act="igRetry">Coba lagi</button></div></div>`;
   if (!ui.ig) return `<p class="empty">Memuat insight Instagram…</p>`;
-  const acc = IG_ACCS.includes(ui.igAcc) ? ui.igAcc : "AAB";
-  const a = ui.ig.accounts[acc] || {};
-  const seg = accountSeg(IG_ACCS, acc, "igacc");
-  if (!a.connected) {
-    return `<div class="home"><div class="list-head flush">${seg}</div>
-      <div class="page-card"><div class="pad"><p>Akun ${esc(acc)} belum dihubungkan ke Instagram.</p>${isLead() ? `<button class="btn" data-act="settings">Hubungkan di Pengaturan</button>` : "<p class='hint'>Minta Ray menghubungkannya di Pengaturan.</p>"}</div></div></div>`;
-  }
+  const accs = ui.ig.accounts || {};
+  const connectedCount = IG_ACCS.filter((k) => accs[k] && accs[k].connected).length;
+  const canAll = connectedCount >= 2;
+  const acc = ui.igAcc === "ALL" && canAll ? "ALL" : IG_ACCS.includes(ui.igAcc) ? ui.igAcc : "AAB";
+  const seg = `<div class="seg acc-seg" role="group" aria-label="Akun">
+    ${canAll ? `<button type="button" data-igacc="ALL" aria-pressed="${acc === "ALL"}">Semua</button>` : ""}
+    ${IG_ACCS.map((k) => `<button type="button" data-igacc="${esc(k)}" aria-pressed="${acc === k}">${esc(k)}</button>`).join("")}
+  </div>`;
   const now = new Date();
   const period = ui.igPeriod === "bulan" ? "bulan" : "7";
   const days7 = lastDays(7), prev7 = lastDays(14).slice(0, 7), days14 = lastDays(14);
   const mon = igMonthDays(now);
+  const a = acc === "ALL" ? igCombine(accs, period, days7, mon) : (accs[acc] || {});
+  if (!a.connected) {
+    return `<div class="home"><div class="list-head flush">${seg}</div>
+      <div class="page-card"><div class="pad"><p>Akun ${esc(acc)} belum dihubungkan ke Instagram.</p>${isLead() ? `<button class="btn" data-act="settings">Hubungkan di Pengaturan</button>` : "<p class='hint'>Minta Ray menghubungkannya di Pengaturan.</p>"}</div></div></div>`;
+  }
   const activeDays = period === "bulan" ? mon.cur : days7;
   const prevDays = period === "bulan" ? mon.prev : prev7;
   const sparkDays = period === "bulan" && mon.cur.length >= 4 ? mon.cur : days14;
   const periodTag = period === "bulan" ? "Bulan ini" : "7 hari";
   const d = a.daily || {};
   const fNow = a.followers;
-  let fBase = null;
-  if (period === "bulan") {
-    const fCandidates = [mon.prevEnd, ...mon.cur];
-    const hit = fCandidates.find((x) => (d[x] || {}).followers);
-    fBase = hit ? d[hit].followers : null;
-  } else {
-    fBase = (d[days7[0]] || {}).followers || null;
-  }
-  const followDelta = fBase && fNow ? fNow - fBase : null;
+  const followDelta = a.isAll ? a.followDelta : igFollowDelta(a, period, days7, mon);
   const stat = (label, key) => {
     const curVal = igSum(d, activeDays, key), before = igSum(d, prevDays, key);
     const pct = before ? Math.round(((curVal - before) / before) * 100) : null;
     const footCmp = period === "bulan"
-      ? `dibanding periode sama bulan lalu (${short(before)})`
-      : `dibanding 7 hari sebelumnya (${short(before)})`;
+      ? `dibanding periode sama bulan lalu (${nf(before)})`
+      : `dibanding 7 hari sebelumnya (${nf(before)})`;
     return `<div class="kpi glass"><div class="kpi-top"><b>${label}</b> · ${esc(periodTag)}</div>
-      <div class="kpi-num">${short(curVal)}${pct !== null ? `<span class="delta${pct < 0 ? " down" : pct === 0 ? " zero" : ""}">${pct > 0 ? "+" : ""}${pct}%</span>` : ""}</div>
+      <div class="kpi-num">${nf(curVal)}${pct !== null ? `<span class="delta${pct < 0 ? " down" : pct === 0 ? " zero" : ""}">${pct > 0 ? "+" : ""}${pct}%</span>` : ""}</div>
       <svg class="spark" viewBox="0 0 200 34" preserveAspectRatio="none" aria-hidden="true"><path d="${sparkPath(sparkDays.map((x) => (d[x] || {})[key] || 0))}" fill="none" stroke="var(--accent-2)" stroke-width="2"/></svg>
       <div class="kpi-foot">${pct !== null ? footCmp : "data pembanding belum cukup"}</div></div>`;
   };
@@ -2446,12 +2514,13 @@ function igView() {
     <button type="button" data-igperiod="7" aria-pressed="${period === "7"}">7 hari terakhir</button>
     <button type="button" data-igperiod="bulan" aria-pressed="${period === "bulan"}">Bulan ini</button>
   </div>`;
+  const headUser = a.isAll ? a.usernameLabel : `@${a.username}`;
   return `<div class="home">
-    <div class="list-head flush"><div class="ig-head-l">${seg}${periodSeg}</div><span class="hint">@${esc(a.username)} · ${upd ? `diperbarui ${pad(upd.getHours())}.${pad(upd.getMinutes())}` : ""}${isLead() ? ` · <button class="linklike" data-act="igSync">Sinkron sekarang</button>` : ""}</span></div>
+    <div class="list-head flush"><div class="ig-head-l">${seg}${periodSeg}</div><span class="hint">${esc(headUser)} · ${upd ? `diperbarui ${pad(upd.getHours())}.${pad(upd.getMinutes())}` : ""}${isLead() ? ` · <button class="linklike" data-act="igSync">Sinkron sekarang</button>` : ""}</span></div>
     ${a.error ? `<p class="msg err">Sinkron terakhir gagal: ${esc(a.error)}${isLead() ? " Hubungkan ulang token di Pengaturan." : ""}</p>` : ""}
     <div class="home-grid kpis">
-      <div class="kpi glass"><div class="kpi-top"><b>Followers</b></div><div class="kpi-num">${short(fNow)}${followDelta !== null ? `<span class="delta${followDelta < 0 ? " down" : followDelta === 0 ? " zero" : ""}">${followDelta > 0 ? "+" : ""}${nf(followDelta)} ${period === "bulan" ? "bulan ini" : "7 hari"}</span>` : ""}</div>
-        <div class="kpi-foot push">${nf(a.mediaCount)} postingan</div></div>
+      <div class="kpi glass"><div class="kpi-top"><b>Followers</b>${a.isAll ? " · Gabungan" : ""}</div><div class="kpi-num">${nf(fNow)}${followDelta !== null ? `<span class="delta${followDelta < 0 ? " down" : followDelta === 0 ? " zero" : ""}">${followDelta > 0 ? "+" : ""}${nf(followDelta)} ${period === "bulan" ? "bulan ini" : "7 hari"}</span>` : ""}</div>
+        <div class="kpi-foot push">${nf(a.mediaCount)} postingan${a.isAll ? " (2 akun)" : ""}</div></div>
       ${stat("Views", "views")}${stat("Reach", "reach")}${stat("Interaksi", "total_interactions")}
     </div>
     <div class="home-grid two">
@@ -2466,15 +2535,15 @@ function igView() {
           <span class="seg mini-seg" role="group" aria-label="Rentang">${[["7", "7 hari"], ["30", "30 hari"], ["bulan", "Bulan ini"]].map(([k, l]) => `<button data-igrange="${k}" aria-pressed="${range === k}">${l}</button>`).join("")}</span></h2>
         ${top.length ? `<ol class="top-list">${top.map((m) => `<li><a href="${esc(m.permalink)}" target="_blank" rel="noopener">
             ${m.thumb ? `<img src="${esc(m.thumb)}" alt="" loading="lazy">` : `<span class="no-thumb"></span>`}
-            <span class="top-cap">${esc(m.caption || "(tanpa caption)")}<small>${esc(fmtDate(isoDay(new Date(m.timestamp))))} · ${esc(m.kategori)}</small></span>
-            <span class="top-num"><b>${short(m.views ?? m.reach)}</b>${m.views === null ? "reach" : "views"}</span></a></li>`).join("")}</ol>` : `<p class="all-clear">Belum ada konten di rentang ini.</p>`}
+            <span class="top-cap">${a.isAll ? igAccBadge(m._acc) : ""}${esc(m.caption || "(tanpa caption)")}<small>${esc(fmtDate(isoDay(new Date(m.timestamp))))} · ${esc(m.kategori)}</small></span>
+            <span class="top-num"><b>${nf(m.views ?? m.reach)}</b>${m.views === null ? "reach" : "views"}</span></a></li>`).join("")}</ol>` : `<p class="all-clear">Belum ada konten di rentang ini.</p>`}
       </section>
     </div>
     <section class="box glass">
       <h2>Semua konten ${IG_MEDIA_DAYS_LABEL}</h2>
       <div class="ig-table-wrap"><table class="ig-table">
         <thead><tr><th>Konten</th><th>Tanggal</th><th>Views</th><th>Reach</th><th>Likes</th><th>Komentar</th><th>Share</th><th>Save</th></tr></thead>
-        <tbody>${media.map((m) => `<tr><td><a href="${esc(m.permalink)}" target="_blank" rel="noopener">${esc((m.caption || "(tanpa caption)").slice(0, 60))}</a><small>${esc(m.kategori)}</small></td>
+        <tbody>${media.map((m) => `<tr><td>${a.isAll ? igAccBadge(m._acc) : ""}<a href="${esc(m.permalink)}" target="_blank" rel="noopener">${esc((m.caption || "(tanpa caption)").slice(0, 60))}</a><small>${esc(m.kategori)}</small></td>
           <td>${esc(fmtDate(isoDay(new Date(m.timestamp))))}</td><td>${nf(m.views)}</td><td>${nf(m.reach)}</td><td>${nf(m.likes)}</td><td>${nf(m.comments)}</td><td>${nf(m.shares)}</td><td>${nf(m.saved)}</td></tr>`).join("")}</tbody>
       </table></div>
       <p class="hint">${ui.ig.sheetSyncAt ? `Angka konten yang sudah ada di blok CONTENT ikut diperbarui otomatis tiap 4 jam (terakhir ${esc(ago(new Date(ui.ig.sheetSyncAt).toISOString()))}).` : "Angka di blok CONTENT diperbarui otomatis tiap 4 jam."}</p>
