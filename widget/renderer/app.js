@@ -1366,6 +1366,40 @@ function accountSeg(list, cur, attr) {
   return `<div class="seg acc-seg" role="group" aria-label="Akun">${list.map((a) => `<button data-${attr}="${esc(a)}" aria-pressed="${a === cur}">${esc(a)}</button>`).join("")}</div>`;
 }
 
+const EP_SORTS = [
+  ["slide", "Urutan slide asli"],
+  ["acc", "ACC terbaru"],
+  ["date_asc", "Tanggal post terdekat"],
+  ["date_desc", "Tanggal post terbaru"],
+  ["status", "Perlu tindakan dulu"],
+];
+function epSortItems(list, sortKey) {
+  const arr = list.slice();
+  const dateAsc = (a, b) => {
+    const da = a.date || "9999-99-99", db = b.date || "9999-99-99";
+    return da.localeCompare(db);
+  };
+  const dateDesc = (a, b) => {
+    const da = a.date || "", db = b.date || "";
+    if (!da && !db) return 0;
+    if (!da) return 1;
+    if (!db) return -1;
+    return db.localeCompare(da);
+  };
+  const decTime = (i) => (i.decision ? (Number(i.decision.seq) || Date.parse(i.decision.at) || 0) : 0);
+  if (sortKey === "acc") {
+    const rank = (i) => (i.decision && i.decision.status === "OKE" ? 0 : i.decision && i.decision.status === "REVISI" ? 1 : i.posted ? 3 : 2);
+    return arr.sort((a, b) => rank(a) - rank(b) || decTime(b) - decTime(a) || dateAsc(a, b));
+  }
+  if (sortKey === "date_asc") return arr.sort(dateAsc);
+  if (sortKey === "date_desc") return arr.sort(dateDesc);
+  if (sortKey === "status") {
+    const rank = (i) => (i.posted ? 3 : !i.decision ? 0 : i.decision.status === "REVISI" ? 1 : 2);
+    return arr.sort((a, b) => rank(a) - rank(b) || dateAsc(a, b));
+  }
+  return arr;
+}
+
 function epListView() {
   const blocked = googleBlock("ep");
   if (blocked) return blocked;
@@ -1380,19 +1414,55 @@ function epListView() {
     all: ["Semua", mine],
   };
   const filter = groups[ui.epFilter] ? ui.epFilter : "week";
-  const list = groups[filter][1];
+  const sortKey = EP_SORTS.some(([k]) => k === ui.epSort) ? ui.epSort : "slide";
+  const q = (ui.epQuery || "").trim().toLowerCase();
+  const baseList = groups[filter][1];
+  const filtered = q
+    ? baseList.filter((i) =>
+        [i.cover, i.format, i.talent, i.uploadText, fmtDate(i.date), i.decision && i.decision.note]
+          .some((x) => String(x || "").toLowerCase().includes(q))
+      )
+    : baseList;
+  const list = epSortItems(filtered, sortKey);
   return `<div class="list-head">${accountSeg(accounts, acc, "epacc")}
       <a class="linklike" href="https://docs.google.com/presentation/d/${esc(ui.ep.id)}/edit" target="_blank" rel="noopener">Buka Slides</a></div>
+    <div class="ep-tools">
+      <div class="ep-search-wrap">
+        <input type="search" id="epSearch" class="ep-search" value="${esc(ui.epQuery || "")}" placeholder="Cari judul, format, talent, tanggal…">
+        ${q ? `<button type="button" class="ep-clear" data-act="epClearQ" aria-label="Hapus pencarian">×</button>` : ""}
+      </div>
+      <label class="ep-sort-wrap" for="epSort">
+        <span>Urutkan</span>
+        <select id="epSort" class="ep-sort">${EP_SORTS.map(([k, lbl]) => `<option value="${k}" ${sortKey === k ? "selected" : ""}>${esc(lbl)}</option>`).join("")}</select>
+      </label>
+    </div>
     <div class="filter" role="group" aria-label="Saring EP">${Object.entries(groups).map(([k, [l, a]]) => `<button data-epf="${k}" aria-pressed="${filter === k}">${l} (${a.length})</button>`).join("")}</div>
-    ${list.length ? `<ul class="req-list">${list.map((i) => `<li><button class="req" data-ep="${esc(i.id)}">
+    ${list.length ? `<ul class="req-list">${list.map((i) => {
+      const onCur = isFull() && ui.view === "detail" && ui.epOpen === i.id;
+      const accTime = sortKey === "acc" && i.decision && i.decision.at ? ` · ${i.decision.status === "OKE" ? "ACC" : "Revisi"} ${fmtDateTime(i.decision.at)}` : "";
+      return `<li><button class="req${onCur ? " on" : ""}" data-ep="${esc(i.id)}" ${onCur ? 'aria-current="true"' : ""}>
         <p class="req-info">${esc(i.cover || "(cover belum diisi)")}</p>
-        <span class="req-meta"><span>${esc(fmtDate(i.date))}${i.format ? `, ${esc(i.format)}` : ""}${i.talent ? `, ${esc(i.talent)}` : ""}</span>${epPill(i)}</span>
-      </button></li>`).join("")}</ul>` : `<p class="empty">Tidak ada EP di filter ini.</p>`}`;
+        <span class="req-meta"><span>${esc(fmtDate(i.date))}${i.format ? `, ${esc(i.format)}` : ""}${i.talent ? `, ${esc(i.talent)}` : ""}${esc(accTime)}</span>${epPill(i)}</span>
+      </button></li>`;
+    }).join("")}</ul>` : `<p class="empty">${q ? "Tidak ada EP yang cocok dengan pencarian." : "Tidak ada EP di filter ini."}</p>`}`;
 }
 
 function bindEpList() {
   bindCommon();
   on("gRetry", () => loadState());
+  const s = $("epSearch");
+  if (s) {
+    if (ui.epFocusSearch) {
+      ui.epFocusSearch = false;
+      s.focus();
+      const pos = s.value.length;
+      try { s.setSelectionRange(pos, pos); } catch {}
+    }
+    s.addEventListener("input", () => { ui.epQuery = s.value; ui.epFocusSearch = true; render(); });
+  }
+  on("epClearQ", () => { ui.epQuery = ""; ui.epFocusSearch = true; render(); });
+  const sel = $("epSort");
+  if (sel) sel.addEventListener("change", () => { ui.epSort = sel.value; render(); });
   document.querySelectorAll("[data-epacc]").forEach((b) => b.addEventListener("click", () => { ui.epAcc = b.dataset.epacc; render(); }));
   document.querySelectorAll("[data-epf]").forEach((b) => b.addEventListener("click", () => { ui.epFilter = b.dataset.epf; render(); }));
   document.querySelectorAll("[data-ep]").forEach((b) => b.addEventListener("click", () => { ui.epOpen = b.dataset.ep; ui.view = "detail"; ui.form = {}; render(); }));
