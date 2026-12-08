@@ -3208,21 +3208,81 @@ function attachMention(el, onChange) {
 function loginView() {
   const f = ui.form;
   const s = ui.settings;
-  return `<div class="pad login">
-    <img class="login-logo" src="logo.png" alt="" width="56" height="56">
-    <h2>Masuk ke Creative AAB</h2>
-    <p class="hint gap-below">Username dan password dibuat oleh Ray.</p>
-    <label for="lUser">Username</label><input type="text" id="lUser" value="${esc(f.lUser || "")}" autocomplete="username" autocapitalize="off" spellcheck="false">
-    <label for="lPass">Password</label><input type="password" id="lPass" value="${esc(f.lPass || "")}" autocomplete="current-password">
-    <button class="btn" data-act="doLogin" ${f.busy ? "disabled" : ""}>${f.busy ? "Masuk…" : "Masuk"}</button>
-    ${f.showServer ? `<label for="lUrl">Alamat server</label><input type="url" id="lUrl" value="${esc(f.lUrl ?? s.serverUrl)}">` : `<p class="hint"><button class="linklike" data-act="showServer">Ubah alamat server</button></p>`}
-    ${f.msg ? `<p class="msg ${f.msgType}" role="status">${esc(f.msg)}</p>` : ""}
+  const ver = (ui.update && ui.update.current) ? `v${ui.update.current}` : "";
+  const showPass = !!f.showPass;
+  const eyeOpen = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M2 10s3.2-5 8-5 8 5 8 5-3.2 5-8 5-8-5-8-5z"/><circle cx="10" cy="10" r="2.4"/></svg>';
+  const eyeOff = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 3l14 14M8.3 8.4a2.4 2.4 0 0 0 3.3 3.3"/><path d="M6.2 6.4C4 7.7 2.5 10 2.5 10s3 4.8 7.5 4.8c1.5 0 2.8-.4 4-1.1M10 5.2c4.5 0 7.5 4.8 7.5 4.8a13.2 13.2 0 0 1-2 2.4"/></svg>';
+  const highlights = [
+    ["Request creative", "Pantau, approve, dan kirim output file atau link"],
+    ["Editorial plan & kalender", "Review slide, jadwal upload, dan progres T/E/P"],
+    ["KPI & Insight Instagram", "Pantau capaian tim dan performa AAB + NUSANTARA"],
+  ];
+  return `<div class="login-stage">
+    <div class="login-shell glass">
+      <section class="login-hero">
+        <div class="login-brand">
+          <div class="login-logo-ring"><img class="login-logo" src="logo.png" alt="Creative AAB" width="52" height="52"></div>
+          <div>
+            <span class="login-kicker">AGENSI ANAK BANGSA</span>
+            <h1>Creative AAB</h1>
+          </div>
+        </div>
+        <p class="login-lead">Ruang kerja harian tim creative dalam satu aplikasi yang ringan, cepat, dan selalu sinkron.</p>
+        <ul class="login-feats">
+          ${highlights.map(([t, d]) => `<li><b>${esc(t)}</b><span>${esc(d)}</span></li>`).join("")}
+        </ul>
+        <div class="login-hero-foot">
+          <span class="login-dot"></span>
+          <span>Terhubung ke Lark, Google Workspace, & Instagram</span>
+          ${ver ? `<b class="login-ver">${esc(ver)}</b>` : ""}
+        </div>
+      </section>
+      <section class="login-card">
+        <div class="login-card-head">
+          <span class="login-greet">${esc(greeting())}</span>
+          <h2>Masuk ke akunmu</h2>
+          <p class="hint">Gunakan username dan password yang dibuat oleh Ray.</p>
+        </div>
+        <div class="login-form">
+          <div class="login-field">
+            <label for="lUser">Username</label>
+            <div class="login-input-wrap">
+              <span class="login-ic"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10" cy="7" r="3"/><path d="M4 17c0-3.2 2.7-5.3 6-5.3s6 2.1 6 5.3"/></svg></span>
+              <input type="text" id="lUser" value="${esc(f.lUser || "")}" placeholder="Contoh: zahra" autocomplete="username" autocapitalize="off" spellcheck="false">
+            </div>
+          </div>
+          <div class="login-field">
+            <label for="lPass">Password</label>
+            <div class="login-input-wrap">
+              <span class="login-ic"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="4" y="9" width="12" height="8" rx="2"/><path d="M7 9V6.5a3 3 0 0 1 6 0V9"/></svg></span>
+              <input type="${showPass ? "text" : "password"}" id="lPass" value="${esc(f.lPass || "")}" placeholder="Masukkan password" autocomplete="current-password">
+              <button type="button" class="login-eye" data-act="togglePass" aria-label="${showPass ? "Sembunyikan password" : "Tampilkan password"}" title="${showPass ? "Sembunyikan" : "Tampilkan"}">${showPass ? eyeOff : eyeOpen}</button>
+            </div>
+          </div>
+          <button type="button" class="btn login-submit" data-act="doLogin" ${f.busy ? "disabled" : ""}>${f.busy ? "Sedang masuk…" : "Masuk ke workspace"}</button>
+          ${f.msg ? `<p class="msg ${f.msgType}" role="status">${esc(f.msg)}</p>` : ""}
+          <div class="login-extra">
+            ${f.showServer
+              ? `<label for="lUrl">Alamat server</label><input type="url" id="lUrl" value="${esc(f.lUrl ?? s.serverUrl)}" placeholder="https://...workers.dev">
+                 <button type="button" class="linklike login-srv-btn" data-act="hideServer">Sembunyikan alamat server</button>`
+              : `<button type="button" class="linklike login-srv-btn" data-act="showServer">Pengaturan alamat server</button>`}
+          </div>
+        </div>
+      </section>
+    </div>
   </div>`;
 }
 
 function bindLogin() {
   keep(["lUser", "lPass", "lUrl"]);
   on("showServer", () => { ui.form.showServer = true; render(); });
+  on("hideServer", () => { ui.form.showServer = false; render(); });
+  on("togglePass", () => {
+    ui.form.showPass = !ui.form.showPass;
+    render();
+    const p = $("lPass");
+    if (p) { p.focus(); const n = p.value.length; try { p.setSelectionRange(n, n); } catch {} }
+  });
   const go = async () => {
     const username = (ui.form.lUser || "").trim().toLowerCase();
     const password = ui.form.lPass || "";
@@ -3241,9 +3301,9 @@ function bindLogin() {
     }
   };
   on("doLogin", go);
-  ["lUser", "lPass"].forEach((id) => { const el = $(id); if (el) el.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); }); });
+  ["lUser", "lPass", "lUrl"].forEach((id) => { const el = $(id); if (el) el.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); }); });
   const first = $(ui.form.lUser ? "lPass" : "lUser");
-  if (first) first.focus();
+  if (first && !ui.form.showPass) first.focus();
 }
 
 // ---------- Pengaturan ----------
