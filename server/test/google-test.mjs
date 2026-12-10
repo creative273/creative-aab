@@ -1,5 +1,5 @@
 // Uji fitur Google (Content Calendar dan EP) dengan Google tiruan.
-import worker, { parseIndoDate, parseEpSlides, weekPlan, parseGoogleId } from "../worker.js";
+import worker, { parseIndoDate, parseEpSlides, weekPlan, parseGoogleId, mergeSpeakerNote } from "../worker.js";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 
@@ -56,6 +56,7 @@ const slides = [
   { objectId: "s_tpl", pageElements: [shape("e1", "FORMAT: \nCOVER : \n\nTalent : \n….\n"), shape("e2", "Upload : ….\n")] },
 ];
 const slideUpdates = [];
+const speakerNotes = {};
 
 let tokenCalls = 0;
 const calls = [];
@@ -92,12 +93,39 @@ globalThis.fetch = async (url, opts = {}) => {
       assert.equal(u.searchParams.get("thumbnailProperties.thumbnailSize"), "LARGE");
       return ok({ contentUrl: `https://lh3.googleusercontent.com/thumb-${u.pathname.split("/")[5]}`, width: 1600, height: 900 });
     }
+    if (u.pathname.includes("/pages/")) {
+      const pid = u.pathname.split("/")[5];
+      const nid = `notes_${pid}`;
+      const cur = speakerNotes[nid] ?? "\n";
+      return ok({
+        objectId: pid,
+        slideProperties: {
+          notesPage: {
+            notesProperties: { speakerNotesObjectId: nid },
+            pageElements: [{ objectId: nid, shape: { text: { textElements: [{ textRun: { content: cur } }] } } }],
+          },
+        },
+      });
+    }
     if (u.pathname.endsWith(":batchUpdate")) {
       const { requests } = JSON.parse(opts.body);
       slideUpdates.push(requests);
-      const cs = requests[0].createShape;
-      const txt = requests.find((r) => r.insertText).insertText.text;
-      slides.find((s) => s.objectId === cs.elementProperties.pageObjectId).pageElements.push(shape(cs.objectId, txt + "\n", 50));
+      if (requests[0] && requests[0].createShape) {
+        const cs = requests[0].createShape;
+        const txt = requests.find((r) => r.insertText).insertText.text;
+        slides.find((s) => s.objectId === cs.elementProperties.pageObjectId).pageElements.push(shape(cs.objectId, txt + "\n", 50));
+      } else {
+        for (const req of requests) {
+          if (req.deleteText) {
+            const cur = speakerNotes[req.deleteText.objectId] ?? "\n";
+            assert.ok(cur.replace(/\n$/, "").length > 0, "deleteText tidak boleh dipanggil pada Speaker Notes kosong");
+            speakerNotes[req.deleteText.objectId] = "\n";
+          }
+          if (req.insertText) {
+            speakerNotes[req.insertText.objectId] = req.insertText.text + "\n";
+          }
+        }
+      }
       return ok({});
     }
     return ok({ title: "AABxNUSANTARA - EP November", slides });
@@ -350,6 +378,32 @@ assert.ok(r.data.steps.some((s) => s.step === "google" && s.status === "ok"));
 const snaps = (await call("GET", "/api/v17/snapshots", null, RAY)).data.items;
 assert.equal(snaps[0].month, "2026-10");
 assert.equal(snaps[0].ep.total, 5);
+
+// v1.8.6: sinkron catatan revisi EP ke Speaker Notes Google Slides
+assert.equal(mergeSpeakerNote("\n", "REVISI", "Perbaiki hook"), "[REVISI RAY]\nPerbaiki hook\n[/REVISI RAY]");
+assert.equal(
+  mergeSpeakerNote("Catatan manual tim\n", "REVISI", "Ganti CTA"),
+  "[REVISI RAY]\nGanti CTA\n[/REVISI RAY]\n\nCatatan manual tim"
+);
+assert.equal(
+  mergeSpeakerNote("[REVISI RAY]\nLama\n[/REVISI RAY]\n\nCatatan manual tim\n", "REVISI", "Baru"),
+  "[REVISI RAY]\nBaru\n[/REVISI RAY]\n\nCatatan manual tim"
+);
+assert.equal(
+  mergeSpeakerNote("[REVISI RAY]\nBaru\n[/REVISI RAY]\n\nCatatan manual tim\n", "OKE", ""),
+  "Catatan manual tim"
+);
+assert.equal(mergeSpeakerNote("[REVISI RAY]\nBaru\n[/REVISI RAY]\n", "OKE", ""), "");
+// Integrasi: catatan manual di slide tetap aman saat REVISI ditulis & dibersihkan saat OKE
+speakerNotes.notes_s_kosong = "Catatan produksi Zahra\n";
+r = await call("POST", "/api/ep/decision", { id: "s_kosong", status: "REVISI", note: "HOOK: ganti pembukaan lebih kuat" }, RAY);
+assert.equal(r.status, 200, JSON.stringify(r.data));
+assert.equal(r.data.notesSynced, true);
+assert.equal(speakerNotes.notes_s_kosong, "[REVISI RAY]\nHOOK: ganti pembukaan lebih kuat\n[/REVISI RAY]\n\nCatatan produksi Zahra\n");
+r = await call("POST", "/api/ep/decision", { id: "s_kosong", status: "OKE", note: "" }, RAY);
+assert.equal(r.status, 200);
+assert.equal(r.data.notesSynced, true);
+assert.equal(speakerNotes.notes_s_kosong, "Catatan produksi Zahra\n");
 
 // GOOGLE_SA kosong: pesan jelas
 const env2 = { ...env, GOOGLE_SA: "" };

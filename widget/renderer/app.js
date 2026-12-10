@@ -1486,6 +1486,7 @@ function epDetailView() {
   let decision = "";
   if (ui.ep.canDecide && !i.posted) {
     decision = `<div class="section"><h2>Keputusan Ray</h2>
+      <p class="hint">Catatan revisi otomatis ditulis ke Speaker Notes slide di Google Slides, dan dibersihkan saat OKE.</p>
       <div class="seg decide" role="group" aria-label="Keputusan EP">
         <button data-epdec="OKE" aria-pressed="${dec && dec.status === "OKE"}">OKE</button>
         <button data-epdec="REVISI" aria-pressed="${(dec && dec.status === "REVISI") || f.epRev ? "true" : "false"}">Revisi</button>
@@ -1495,7 +1496,10 @@ function epDetailView() {
       ${dec ? `<p class="hint">Terakhir: ${esc(dec.status)} oleh ${esc(dec.by)}, ${esc(ago(dec.at))}. <button class="linklike" data-act="epClear">Hapus status</button></p>` : ""}
     </div>`;
   } else if (dec && !i.posted) {
-    decision = `<div class="section"><h2>Keputusan Ray</h2><p class="msg ${dec.status === "REVISI" ? "err" : "ok"}">${dec.status === "REVISI" ? `Perlu revisi. Catatan Ray: ${esc(dec.note)}` : "OKE, lanjut produksi."}</p></div>`;
+    decision = `<div class="section"><h2>Keputusan Ray</h2>
+      <p class="msg ${dec.status === "REVISI" ? "err" : "ok"}">${dec.status === "REVISI" ? `Perlu revisi. Catatan Ray: ${esc(dec.note)}` : "OKE, lanjut produksi."}</p>
+      ${dec.status === "REVISI" && dec.note ? `<p class="hint">Catatan ini juga otomatis masuk ke Speaker Notes slide di Google Slides. <button type="button" class="linklike" data-act="epCopyNote">Salin catatan</button></p>` : ""}
+    </div>`;
   }
   let post = "";
   if (ui.ep.canPost && !i.posted) {
@@ -1577,11 +1581,23 @@ function bindEpDetail() {
   const decide = async (status, note) => {
     ui.form.busy = true; render();
     try {
-      ui.ep = await api("/api/ep/decision", { id: i.id, status, note });
-      ui.form = { msg: status === "OKE" ? "EP di-OKE. Tim mendapat pemberitahuan." : status === "REVISI" ? "Revisi terkirim ke tim." : "Status dihapus.", msgType: "ok" };
+      const res = await api("/api/ep/decision", { id: i.id, status, note });
+      ui.ep = res;
+      const synced = res.notesSynced;
+      const msg = status === "OKE"
+        ? (synced ? "EP di-OKE. Tim mendapat pemberitahuan dan catatan revisi di Speaker Notes dibersihkan." : "EP di-OKE. Tim mendapat pemberitahuan.")
+        : status === "REVISI"
+        ? (synced ? "Revisi terkirim ke tim dan otomatis masuk ke Speaker Notes slide." : "Revisi terkirim ke tim (Speaker Notes belum tersinkron).")
+        : (synced ? "Status dihapus dan catatan revisi di Speaker Notes dibersihkan." : "Status dihapus.");
+      ui.form = { msg, msgType: "ok" };
     } catch (e) { ui.form.busy = false; ui.form.msg = e.message; ui.form.msgType = "err"; }
     render();
   };
+  on("epCopyNote", () => {
+    const note = i.decision && i.decision.note;
+    if (!note) return;
+    navigator.clipboard.writeText(note).then(() => setMsg("Catatan revisi disalin.", "ok")).catch(() => setMsg("Gagal menyalin catatan.", "err"));
+  });
   document.querySelectorAll("[data-epdec]").forEach((b) => b.addEventListener("click", () => {
     if (b.dataset.epdec === "OKE") decide("OKE", "");
     else { ui.form.epRev = true; ui.form.msg = ""; render(); const n = $("epNote"); if (n) n.focus(); }

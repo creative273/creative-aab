@@ -1713,6 +1713,34 @@ async function getEp(env, me) {
   };
 }
 
+export function mergeSpeakerNote(existing, status, note) {
+  const norm = String(existing || "").replace(/\r/g, "").replace(/\n$/, "");
+  const stripped = norm.replace(/\[REVISI RAY\][\s\S]*?\[\/REVISI RAY\]\n*/g, "").trim();
+  if (status === "REVISI" && note) {
+    const block = `[REVISI RAY]\n${note}\n[/REVISI RAY]`;
+    return stripped ? `${block}\n\n${stripped}` : block;
+  }
+  return stripped;
+}
+
+async function syncEpSpeakerNotes(env, presId, pageId, status, note) {
+  const fields = "slideProperties(notesPage(notesProperties(speakerNotesObjectId),pageElements(objectId,shape(text(textElements(textRun(content)))))))";
+  const page = await google(env, "GET", `${SLIDES}/${presId}/pages/${encodeURIComponent(pageId)}?fields=${encodeURIComponent(fields)}`);
+  const np = page && page.slideProperties && page.slideProperties.notesPage;
+  const notesId = np && np.notesProperties && np.notesProperties.speakerNotesObjectId;
+  if (!notesId) return { synced: false, error: "Slide tidak punya kolom Speaker Notes." };
+  const el = (np.pageElements || []).find((x) => x.objectId === notesId);
+  const rawExisting = el && el.shape && el.shape.text ? textOf(el.shape.text) : "";
+  const prevClean = rawExisting.replace(/\r/g, "").replace(/\n$/, "");
+  const nextText = mergeSpeakerNote(rawExisting, status, note);
+  if (nextText === prevClean) return { synced: true, changed: false };
+  const requests = [];
+  if (prevClean.length > 0) requests.push({ deleteText: { objectId: notesId, textRange: { type: "ALL" } } });
+  if (nextText.length > 0) requests.push({ insertText: { objectId: notesId, insertionIndex: 0, text: nextText } });
+  if (requests.length) await google(env, "POST", `${SLIDES}/${presId}:batchUpdate`, { requests });
+  return { synced: true, changed: true };
+}
+
 async function epDecision(env, body, me) {
   const g = await getGoogleConfig(env);
   if (!g.ep) throw fail("Link EP belum diisi.", 409);
@@ -1728,12 +1756,19 @@ async function epDecision(env, body, me) {
   if (status) decisions[item.id] = { status, note: status === "REVISI" ? note : "", at: new Date().toISOString(), by: me.username, seq: Date.now() };
   else delete decisions[item.id];
   await env.STORE.put(key, JSON.stringify(decisions));
+  let ns = { synced: false };
+  try {
+    ns = await syncEpSpeakerNotes(env, g.ep.id, item.id, status, note);
+  } catch (e) {
+    ns = { synced: false, error: e.message };
+  }
   await logActivity(env, me, `EP "${(item.cover || item.format).slice(0, 40)}": ${status || "status dihapus"}`);
   if (status) {
     const team = Object.values(await getAccounts(env)).filter((a) => a.active !== false && MEMBERS[a.member]?.block !== "lead");
     await notifyMany(env, team.map((a) => [a.username, { type: "ep", by: me.username, status, epId: item.id, text: (item.cover || item.format).slice(0, 100), note: status === "REVISI" ? note.slice(0, 200) : "" }]));
   }
-  return getEp(env, me);
+  const ep = await getEp(env, me);
+  return { ...ep, notesSynced: !!ns.synced, ...(ns.error ? { notesError: ns.error } : {}) };
 }
 
 // Stempel POSTED: salin gaya stempel POSTED yang sudah ada di presentasi.
