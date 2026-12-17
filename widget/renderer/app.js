@@ -2181,7 +2181,7 @@ function renderPageHead() {
     health: ["Kesehatan & kuota", "Khusus Ray. Status layanan, kuota gratis, dan token Instagram"],
     setup: ["Setup bulan baru", "Khusus Ray. Tempel link file bulan baru, tes, lalu terapkan"],
     notes: ["Catatan lead", "Khusus Ray. Tidak terlihat tim dan tidak masuk Timeline"],
-    games: ["Ruang santai", "Game offline khusus istirahat. Tetap jalan meski internet mati."],
+    games: ["Ruang santai", "Catur online antar anggota tim, plus 3 game offline saat internet mati."],
   };
   const [h, p] = heads[currentPage()] || heads.home;
   el.innerHTML = `<div><h1>${esc(h)}</h1><p>${esc(p)}</p></div>`;
@@ -3064,6 +3064,7 @@ const notifVerb = (n) => {
   if (n.type === "epnew") return `EP baru perlu approval: “${n.text}”`;
   if (n.type === "ep") return n.status === "OKE" ? `meng-OKE EP “${n.text}”` : `minta revisi EP “${n.text}”`;
   if (n.type === "react") return `memberi ${(REACTS.find((r) => r[0] === n.reaction) || [, "👍"])[1]} pada postinganmu`;
+  if (n.type === "chess") return "mengajak tanding catur online";
   if (n.type === "system") return "Peringatan sistem";
   return "berinteraksi denganmu";
 };
@@ -3146,6 +3147,7 @@ async function openNotif(id, postId) {
   if (n && (n.type === "ep" || n.type === "epnew") && n.epId) { if (isFull()) goPage("ep"); else { ui.tab = "ep"; } ui.epOpen = n.epId; ui.view = "detail"; ui.form = {}; render(); return; }
   if (n && n.type === "request") { if (isFull()) goPage("request"); else ui.tab = "request"; const rq = ((ui.data && ui.data.requests) || []).find((x) => x.id === n.reqId); ui.openId = rq ? rq.id : null; ui.view = rq ? "detail" : "list"; ui.form = {}; render(); return; }
   if (n && n.type === "update") { if (isFull()) goPage("settings"); else { ui.view = "settings"; ui.form = {}; render(); } return; }
+  if (n && n.type === "chess") { if (!isFull()) await setMode("full"); ui.gameTab = "chess"; ui.chessId = n.gameId || ""; goPage("games"); return; }
   if (n && n.type === "system") { if (!isLead()) return; if (!isFull()) await setMode("full"); ui.health = null; goPage("health"); return; }
   if (postId) openPost(postId);
 }
@@ -3615,7 +3617,7 @@ function bindCommon() {
   on("retry", () => loadState());
   on("settings", () => { ui.view = "settings"; ui.form = {}; render(); });
   on("back", () => { clearOutPreview(ui.form); ui.view = "list"; ui.form = {}; render(); });
-  on("openGames", async () => { if (!isFull()) await setMode("full"); goPage("games"); });
+  on("openGames", async () => { ui.gameTab = "runner"; if (!isFull()) await setMode("full"); goPage("games"); });
 }
 
 // ===================== v1.7 =====================
@@ -4435,15 +4437,21 @@ function roundRectPath(ctx, x, y, w, h, r) {
 }
 
 function gamesView() {
-  const cur = ui.gameTab || "runner";
+  const cur = ui.gameTab || "chess";
   const best = gameBestRead();
+  const meU = (ui.settings.user && ui.settings.user.username) || "";
+  const chGames = (ui.chess && ui.chess.games) || [];
+  const chNeed = chGames.filter((g) => (g.status === "pending" && g.challenger !== meU && (g.white === meU || g.black === meU)) || (g.status === "active" && (g.turn === "w" ? g.white : g.black) === meU)).length;
   const tabs = [
-    ["runner", "Kejar Deadline", "Lompati REVISI & kejar bonus OKE", best.runner || 0],
-    ["g2048", "2048 Creative", "Gabung Ide sampai 1M Views", best.g2048 || 0],
-    ["snake", "Snake Neon", "Kumpulkan IDEA & bonus VIRAL", best.snake || 0],
+    ["chess", "Catur Online", "Tanding catur antar anggota tim", chNeed ? `${chNeed} aksi` : "Online", true],
+    ["runner", "Kejar Deadline", "Lompati REVISI & kejar bonus OKE", best.runner || 0, false],
+    ["g2048", "2048 Creative", "Gabung Ide sampai 1M Views", best.g2048 || 0, false],
+    ["snake", "Snake Neon", "Kumpulkan IDEA & bonus VIRAL", best.snake || 0, false],
   ];
   let stage = "";
-  if (cur === "runner") {
+  if (cur === "chess") {
+    stage = chessView();
+  } else if (cur === "runner") {
     stage = `<div class="game-head">
         <div><h2>Kejar Deadline</h2><p class="hint">Spasi / Panah Atas / W / Klik untuk lompat. Panah Bawah / S untuk menunduk.</p></div>
         <div class="game-scores">
@@ -4515,13 +4523,12 @@ function gamesView() {
   }
   return `<div class="game-wrap">
     <div class="game-top">
-      <div class="game-tabs" role="tablist" aria-label="Pilih game offline">
-        ${tabs.map(([id, title, sub, b]) => `<button type="button" class="game-tab glass${cur === id ? " on" : ""}" data-gtab="${id}" role="tab" aria-selected="${cur === id}">
-          <div class="game-tab-top"><b>${esc(title)}</b><span class="game-best">Rekor <i data-gbest="${id}">${b}</i></span></div>
+      <div class="game-tabs" role="tablist" aria-label="Pilih game">
+        ${tabs.map(([id, title, sub, b, isOn]) => `<button type="button" class="game-tab glass${cur === id ? " on" : ""}" data-gtab="${id}" role="tab" aria-selected="${cur === id}">
+          <div class="game-tab-top"><b>${esc(title)}</b><span class="game-best${isOn ? " online" : ""}">${isOn ? esc(String(b)) : `Rekor <i data-gbest="${id}">${b}</i>`}</span></div>
           <small>${esc(sub)}</small>
         </button>`).join("")}
       </div>
-      <span class="game-offline-pill">100% offline · 0 kuota internet</span>
     </div>
     <section class="glass game-stage">${stage}</section>
   </div>`;
@@ -4531,15 +4538,483 @@ function bindGames() {
   bindCommon();
   document.querySelectorAll("[data-gtab]").forEach((b) =>
     b.addEventListener("click", () => {
-      if ((ui.gameTab || "runner") === b.dataset.gtab) return;
+      if ((ui.gameTab || "chess") === b.dataset.gtab) return;
       ui.gameTab = b.dataset.gtab;
       render();
     })
   );
-  const cur = ui.gameTab || "runner";
-  if (cur === "runner") initRunnerGame();
+  const cur = ui.gameTab || "chess";
+  if (cur === "chess") bindChess();
+  else if (cur === "runner") initRunnerGame();
   else if (cur === "g2048") init2048Game();
   else initSnakeGame();
+}
+
+// ===================== v1.9: Catur Online antar pengguna =====================
+const CH_VAL = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+const CH_SVG = {
+  p: '<path d="M22.5 9c-2.21 0-4 1.79-4 4 0 .89.29 1.71.78 2.38C17.33 16.5 16 18.59 16 21c0 2.03.94 3.84 2.41 5.03-3 1.06-7.41 5.55-7.41 13.47h23c0-7.92-4.41-12.41-7.41-13.47 1.47-1.19 2.41-3 2.41-5.03 0-2.41-1.33-4.5-3.28-5.62.49-.67.78-1.49.78-2.38 0-2.21-1.79-4-4-4z"/>',
+  r: '<path d="M9 39h27v-3H9v3zM12 36v-4h21v4H12zM11 14V9h4v2h5V9h5v2h5V9h4v5"/><path d="M34 14l-3 3H14l-3-3"/><path d="M31 17v12.5H14V17"/><path d="M31 29.5l1.5 2.5h-20l1.5-2.5"/>',
+  n: '<path d="M22 10c10.5 1 16.5 8 16 29H15c0-9 10-6.5 8-21"/><path d="M24 18c.38 2.91-5.55 7.37-8 9-3 2-2.82 4.34-5 4-1.042-.94 1.41-3.04 0-3-1 0 .19 1.23-1 2-1 0-4.003 1-4-4 0-2 6-12 6-12s1.89-1.9 2-3.5c-.73-.994-.5-2-.5-3 1-1 3 2.5 3 2.5h2s.78-1.992 2.5-3c1 0 1 3 1 3"/>',
+  b: '<path d="M9 36c3.39-.97 10.11.43 13.5-2 3.39 2.43 10.11 1.03 13.5 2 0 0 1.65.54 3 2-.68.97-1.65.99-3 .5-3.39-.97-10.11.46-13.5-1-3.39 1.46-10.11.03-13.5 1-1.354.49-2.323.47-3-.5 1.354-1.94 3-2 3-2z"/><path d="M15 32c2.5 2.5 12.5 2.5 15 0 .5-1.5 0-2 0-2 0-2.5-2.5-4-2.5-4 5.5-1.5 6-11.5-5-15.5-11 4-10.5 14-5 15.5 0 0-2.5 1.5-2.5 4 0 0-.5.5 0 2z"/><circle cx="22.5" cy="8" r="2.5"/>',
+  q: '<circle cx="6" cy="12" r="2.2"/><circle cx="14" cy="9" r="2.2"/><circle cx="22.5" cy="8" r="2.2"/><circle cx="31" cy="9" r="2.2"/><circle cx="39" cy="12" r="2.2"/><path d="M9 26c8.5-1.5 21-1.5 27 0l2.5-12.5L31 25l-.3-14.1-5.2 13.6-3-14.5-3 14.5-5.2-13.6L14 25 6.5 13.5 9 26z"/><path d="M9 26c0 2 1.5 2 2.5 4 1 1.5 1 1 .5 3.5-1.5 1-1.5 2.5-1.5 2.5-1.5 1.5.5 2.5.5 2.5 6.5 1 16.5 1 23 0 0 0 1.5-1 0-2.5 0 0 .5-1.5-1-2.5-.5-2.5-.5-2 .5-3.5 1-2 2.5-2 2.5-4-8.5-1.5-18.5-1.5-27 0z"/>',
+  k: '<path d="M22.5 11.63V6M20 8h5"/><path d="M22.5 25s4.5-7.5 3-10.5c0 0-1-2.5-3-2.5s-3 2.5-3 2.5c-1.5 3 3 10.5 3 10.5"/><path d="M11.5 37c5.5 3.5 15.5 3.5 21 0v-7s9-4.5 6-10.5c-4-6.5-13.5-3.5-16 4V27v-3.5c-3.5-7.5-13-10.5-16-4-3 6 5 10 5 10V37z"/>',
+};
+function chPieceSvg(p, cls = "") {
+  if (!p) return "";
+  const isW = p === p.toUpperCase();
+  const body = CH_SVG[p.toLowerCase()] || "";
+  return `<svg class="ch-piece ${isW ? "w" : "b"}${cls ? " " + cls : ""}" viewBox="0 0 45 45" aria-hidden="true">${body}</svg>`;
+}
+function chClientParse(fen) {
+  const parts = String(fen || "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1").trim().split(/\s+/);
+  const rows = (parts[0] || "").split("/");
+  const b = Array(64).fill("");
+  for (let r = 0; r < 8; r++) {
+    let c = 0;
+    for (const ch of rows[r] || "") {
+      if (/[1-8]/.test(ch)) c += Number(ch);
+      else if (c < 8) b[r * 8 + c++] = ch;
+    }
+  }
+  const sqIdx = (s) => (/^[a-h][1-8]$/.test(s || "") ? (8 - Number(s[1])) * 8 + (s.charCodeAt(0) - 97) : -1);
+  return { b, turn: parts[1] === "b" ? "b" : "w", castle: parts[2] && parts[2] !== "-" ? parts[2] : "", ep: sqIdx(parts[3]) };
+}
+function chClientLegal(fen) {
+  const st = chClientParse(fen);
+  const col = (p) => (!p ? "" : p === p.toUpperCase() ? "w" : "b");
+  const opp = st.turn === "w" ? "b" : "w";
+  const attacked = (b, sq, by) => {
+    const r = Math.floor(sq / 8), c = sq % 8;
+    const pr = by === "w" ? r + 1 : r - 1, pw = by === "w" ? "P" : "p";
+    if (pr >= 0 && pr < 8 && ((c > 0 && b[pr * 8 + c - 1] === pw) || (c < 7 && b[pr * 8 + c + 1] === pw))) return true;
+    const kn = by === "w" ? "N" : "n";
+    for (const [dr, dc] of [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]]) {
+      const nr = r + dr, nc = c + dc;
+      if (nr >= 0 && nr < 8 && nc >= 0 && nc < 8 && b[nr * 8 + nc] === kn) return true;
+    }
+    const kg = by === "w" ? "K" : "k";
+    for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+      if (!dr && !dc) continue;
+      const nr = r + dr, nc = c + dc;
+      if (nr >= 0 && nr < 8 && nc >= 0 && nc < 8 && b[nr * 8 + nc] === kg) return true;
+    }
+    const bi = by === "w" ? "B" : "b", qu = by === "w" ? "Q" : "q", rk = by === "w" ? "R" : "r";
+    for (const [dr, dc] of [[-1,-1],[-1,1],[1,-1],[1,1]]) {
+      for (let nr = r + dr, nc = c + dc; nr >= 0 && nr < 8 && nc >= 0 && nc < 8; nr += dr, nc += dc) {
+        const p = b[nr * 8 + nc]; if (!p) continue; if (p === bi || p === qu) return true; break;
+      }
+    }
+    for (const [dr, dc] of [[-1,0],[1,0],[0,-1],[0,1]]) {
+      for (let nr = r + dr, nc = c + dc; nr >= 0 && nr < 8 && nc >= 0 && nc < 8; nr += dr, nc += dc) {
+        const p = b[nr * 8 + nc]; if (!p) continue; if (p === rk || p === qu) return true; break;
+      }
+    }
+    return false;
+  };
+  const moves = [];
+  const tryPush = (mv) => {
+    const b = st.b.slice();
+    const p = b[mv.from];
+    b[mv.from] = "";
+    if (mv.epCap >= 0) b[mv.epCap] = "";
+    b[mv.to] = mv.promo ? (st.turn === "w" ? "Q" : "q") : p;
+    if (mv.castle === "K") { b[63] = ""; b[61] = "R"; }
+    else if (mv.castle === "Q") { b[56] = ""; b[59] = "R"; }
+    else if (mv.castle === "k") { b[7] = ""; b[5] = "r"; }
+    else if (mv.castle === "q") { b[0] = ""; b[3] = "r"; }
+    const ksq = b.indexOf(st.turn === "w" ? "K" : "k");
+    if (ksq >= 0 && !attacked(b, ksq, opp)) moves.push(mv);
+  };
+  const b = st.b;
+  for (let i = 0; i < 64; i++) {
+    const p = b[i];
+    if (!p || col(p) !== st.turn) continue;
+    const r = Math.floor(i / 8), c = i % 8, t = p.toLowerCase();
+    if (t === "p") {
+      const dir = st.turn === "w" ? -1 : 1, sr = st.turn === "w" ? 6 : 1, pr = st.turn === "w" ? 0 : 7, r1 = r + dir;
+      if (r1 >= 0 && r1 < 8) {
+        const to1 = r1 * 8 + c;
+        if (!b[to1]) {
+          tryPush({ from: i, to: to1, promo: r1 === pr, cap: false, epCap: -1 });
+          const to2 = (r + dir * 2) * 8 + c;
+          if (r === sr && !b[to2]) tryPush({ from: i, to: to2, promo: false, cap: false, epCap: -1 });
+        }
+        for (const dc of [-1, 1]) {
+          const nc = c + dc; if (nc < 0 || nc > 7) continue;
+          const to = r1 * 8 + nc;
+          if (b[to] && col(b[to]) === opp) tryPush({ from: i, to, promo: r1 === pr, cap: true, epCap: -1 });
+          else if (to === st.ep) tryPush({ from: i, to, promo: false, cap: true, epCap: r * 8 + nc });
+        }
+      }
+    } else if (t === "n") {
+      for (const [dr, dc] of [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]]) {
+        const nr = r + dr, nc = c + dc; if (nr < 0 || nr > 7 || nc < 0 || nc > 7) continue;
+        const to = nr * 8 + nc;
+        if (!b[to] || col(b[to]) === opp) tryPush({ from: i, to, promo: false, cap: !!b[to], epCap: -1 });
+      }
+    } else if (t === "k") {
+      for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+        if (!dr && !dc) continue;
+        const nr = r + dr, nc = c + dc; if (nr < 0 || nr > 7 || nc < 0 || nc > 7) continue;
+        const to = nr * 8 + nc;
+        if (!b[to] || col(b[to]) === opp) tryPush({ from: i, to, promo: false, cap: !!b[to], epCap: -1 });
+      }
+      if (st.turn === "w" && i === 60 && !attacked(b, 60, "b")) {
+        if (st.castle.includes("K") && b[63] === "R" && !b[61] && !b[62] && !attacked(b, 61, "b") && !attacked(b, 62, "b")) tryPush({ from: 60, to: 62, castle: "K", promo: false, cap: false, epCap: -1 });
+        if (st.castle.includes("Q") && b[56] === "R" && !b[59] && !b[58] && !b[57] && !attacked(b, 59, "b") && !attacked(b, 58, "b")) tryPush({ from: 60, to: 58, castle: "Q", promo: false, cap: false, epCap: -1 });
+      }
+      if (st.turn === "b" && i === 4 && !attacked(b, 4, "w")) {
+        if (st.castle.includes("k") && b[7] === "r" && !b[5] && !b[6] && !attacked(b, 5, "w") && !attacked(b, 6, "w")) tryPush({ from: 4, to: 6, castle: "k", promo: false, cap: false, epCap: -1 });
+        if (st.castle.includes("q") && b[0] === "r" && !b[3] && !b[2] && !b[1] && !attacked(b, 3, "w") && !attacked(b, 2, "w")) tryPush({ from: 4, to: 2, castle: "q", promo: false, cap: false, epCap: -1 });
+      }
+    } else {
+      const dirs = t === "b" ? [[-1,-1],[-1,1],[1,-1],[1,1]] : t === "r" ? [[-1,0],[1,0],[0,-1],[0,1]] : [[-1,-1],[-1,1],[1,-1],[1,1],[-1,0],[1,0],[0,-1],[0,1]];
+      for (const [dr, dc] of dirs) {
+        for (let nr = r + dr, nc = c + dc; nr >= 0 && nr < 8 && nc >= 0 && nc < 8; nr += dr, nc += dc) {
+          const to = nr * 8 + nc;
+          if (!b[to]) tryPush({ from: i, to, promo: false, cap: false, epCap: -1 });
+          else { if (col(b[to]) === opp) tryPush({ from: i, to, promo: false, cap: true, epCap: -1 }); break; }
+        }
+      }
+    }
+  }
+  return moves;
+}
+const chSqName = (i) => String.fromCharCode(97 + (i % 8)) + String(8 - Math.floor(i / 8));
+
+async function loadChess({ silent = false } = {}) {
+  try {
+    const r = await api("/api/v17/chess");
+    const changed = !ui.chess || ui.chess.updatedAt !== r.updatedAt || (ui.chess.games || []).length !== (r.games || []).length;
+    ui.chess = r;
+    ui.chessErr = "";
+    if ((!silent || changed) && currentPage() === "games" && (ui.gameTab || "chess") === "chess") render();
+  } catch (e) {
+    ui.chessErr = e.message;
+    if (!silent && currentPage() === "games" && (ui.gameTab || "chess") === "chess") render();
+  }
+}
+
+function chessView() {
+  const meU = (ui.settings.user && ui.settings.user.username) || "";
+  if (ui.chessErr && !ui.chess) {
+    return `<div class="ch-empty"><p class="msg err">${esc(ui.chessErr)}</p><div class="state-actions"><button type="button" class="btn secondary inline" data-act="chRetry">Coba lagi</button><button type="button" class="btn secondary inline" data-gtab="runner">Main game offline</button></div></div>`;
+  }
+  if (!ui.chess) return `<p class="empty">Memuat arena catur online…</p>`;
+  const games = ui.chess.games || [];
+  const players = (ui.chess.players || []).filter((p) => p.username !== meU);
+  const active = ui.chessId ? games.find((g) => g.id === ui.chessId) : null;
+  const f = ui.form;
+  const whoShort = (u) => {
+    const p = (ui.chess.players || []).find((x) => x.username === u);
+    const m = p && MEMBERS.find((x) => x.id === p.member);
+    return (m && m.short) || (p && p.name.split(" ")[0]) || u;
+  };
+
+  if (active) {
+    const myCol = active.white === meU ? "w" : active.black === meU ? "b" : "";
+    const flip = ui.chessFlip !== undefined ? ui.chessFlip : myCol === "b";
+    const parsed = chClientParse(active.fen);
+    const myTurn = active.status === "active" && myCol && active.turn === myCol;
+    const legal = myTurn ? chClientLegal(active.fen) : [];
+    const selIdx = typeof ui.chessSel === "number" ? ui.chessSel : -1;
+    const selMoves = selIdx >= 0 ? legal.filter((m) => m.from === selIdx) : [];
+    const targets = new Map(selMoves.map((m) => [m.to, m]));
+    const checkKing = active.check ? parsed.b.indexOf(parsed.turn === "w" ? "K" : "k") : -1;
+    const lastFrom = active.lastMove ? active.lastMove.from : "";
+    const lastTo = active.lastMove ? active.lastMove.to : "";
+
+    const squares = [];
+    for (let vr = 0; vr < 8; vr++) {
+      for (let vc = 0; vc < 8; vc++) {
+        const r = flip ? 7 - vr : vr;
+        const c = flip ? 7 - vc : vc;
+        const idx = r * 8 + c;
+        const sq = chSqName(idx);
+        const p = parsed.b[idx];
+        const lightSq = (r + c) % 2 === 0;
+        const mv = targets.get(idx);
+        const cls = [
+          "ch-sq",
+          lightSq ? "lt" : "dk",
+          idx === selIdx ? "sel" : "",
+          sq === lastFrom || sq === lastTo ? "last" : "",
+          idx === checkKing ? "chk" : "",
+          mv ? (mv.cap ? "cap" : "mv") : "",
+        ].filter(Boolean).join(" ");
+        const rankLbl = vc === 0 ? `<span class="ch-coord r">${8 - r}</span>` : "";
+        const fileLbl = vr === 7 ? `<span class="ch-coord f">${String.fromCharCode(97 + c)}</span>` : "";
+        squares.push(`<button type="button" class="${cls}" data-chsq="${idx}" aria-label="Kotak ${sq}">${rankLbl}${fileLbl}${chPieceSvg(p)}${mv ? '<i class="ch-dot"></i>' : ""}</button>`);
+      }
+    }
+
+    const capW = (active.captured && active.captured.w) || [];
+    const capB = (active.captured && active.captured.b) || [];
+    const scoreOf = (arr) => arr.reduce((s, p) => s + (CH_VAL[p.toLowerCase()] || 0), 0);
+    const diff = scoreOf(capW) - scoreOf(capB);
+    const playerStrip = (color) => {
+      const u = color === "w" ? active.white : active.black;
+      const caps = color === "w" ? capW : capB;
+      const adv = color === "w" ? (diff > 0 ? `+${diff}` : "") : (diff < 0 ? `+${-diff}` : "");
+      const turnOn = active.status === "active" && active.turn === color;
+      return `<div class="ch-player${turnOn ? " turn" : ""}">
+        ${avatar(u, "sm", whoShort(u))}
+        <div class="ch-p-info">
+          <div class="ch-p-top"><b>${esc(whoShort(u))}</b><span class="ch-col-tag ${color}">${color === "w" ? "Putih" : "Hitam"}</span>${u === meU ? '<span class="ch-me-tag">Kamu</span>' : ""}</div>
+          <div class="ch-caps">${caps.map((p) => chPieceSvg(p, "mini")).join("")}${adv ? `<span class="ch-adv">${adv}</span>` : ""}</div>
+        </div>
+        ${turnOn ? '<span class="ch-turn-dot">Jalan</span>' : ""}
+      </div>`;
+    };
+    const topCol = flip ? "w" : "b";
+    const botCol = flip ? "b" : "w";
+
+    let banner = "";
+    if (active.status === "pending") {
+      const incoming = active.challenger !== meU && myCol;
+      banner = incoming
+        ? `<div class="ch-banner warn"><b>${esc(whoShort(active.challenger))} menantangmu bermain catur!</b><div class="row2"><button type="button" class="btn" data-chresp="1">Terima</button><button type="button" class="btn secondary" data-chresp="0">Tolak</button></div></div>`
+        : `<div class="ch-banner info"><b>Menunggu ${esc(whoShort(active.white === meU ? active.black : active.white))} menerima tantangan…</b>${myCol ? `<button type="button" class="btn secondary inline" data-chresp="0">Batalkan</button>` : ""}</div>`;
+    } else if (active.status === "finished") {
+      const winText = active.winner === "draw"
+        ? `Seri (${esc(active.reason || "draw")})`
+        : `${esc(whoShort(active.winner === "w" ? active.white : active.black))} menang (${esc(active.reason || "selesai")})`;
+      banner = `<div class="ch-banner done"><b>Pertandingan selesai: ${winText}</b></div>`;
+    } else if (active.drawOffer && myCol) {
+      banner = active.drawOffer === myCol
+        ? `<div class="ch-banner info"><span>Tawaran seri dikirim. Menunggu jawaban lawan…</span></div>`
+        : `<div class="ch-banner warn"><b>Lawan menawarkan seri.</b><div class="row2"><button type="button" class="btn" data-chact="draw_accept">Terima seri</button><button type="button" class="btn secondary" data-chact="draw_decline">Tolak</button></div></div>`;
+    } else if (active.check) {
+      banner = `<div class="ch-banner err"><b>SKAK!</b> ${myTurn ? "Raja kamu terancam, segera lindungi." : `Raja ${esc(whoShort(active.turn === "w" ? active.white : active.black))} sedang skak.`}</div>`;
+    } else {
+      banner = `<div class="ch-banner ${myTurn ? "ok" : "info"}"><b>${myTurn ? "Giliran kamu jalan!" : myCol ? `Menunggu langkah ${esc(whoShort(active.turn === "w" ? active.white : active.black))}…` : `Menonton: giliran ${esc(whoShort(active.turn === "w" ? active.white : active.black))}`}</b></div>`;
+    }
+
+    const promoBar = ui.chessPromo
+      ? `<div class="ch-promo"><span>Pilih bidak promosi:</span><div class="ch-promo-btns">${[["q","Menteri"],["r","Benteng"],["b","Gajah"],["n","Kuda"]].map(([k, lbl]) => `<button type="button" class="btn secondary inline" data-chpromo="${k}">${chPieceSvg(myCol === "w" ? k.toUpperCase() : k, "mini")} ${lbl}</button>`).join("")}<button type="button" class="linklike" data-act="chPromoCancel">Batal</button></div></div>`
+      : "";
+
+    const moves = active.moves || [];
+    const pairs = [];
+    for (let i = 0; i < moves.length; i += 2) pairs.push([Math.floor(i / 2) + 1, moves[i], moves[i + 1] || ""]);
+
+    return `<div class="ch-match">
+      <div class="ch-left">
+        <div class="ch-top-bar">
+          <button type="button" class="btn secondary inline" data-act="chLobby">← Lobi catur</button>
+          <button type="button" class="btn secondary inline" data-act="chFlip">Putar papan</button>
+        </div>
+        ${playerStrip(topCol)}
+        <div class="ch-board-wrap">
+          <div class="ch-board" role="grid" aria-label="Papan catur 8 kali 8">${squares.join("")}</div>
+          ${promoBar}
+        </div>
+        ${playerStrip(botCol)}
+      </div>
+      <div class="ch-right">
+        ${banner}
+        ${ui.chessMsg ? `<p class="msg ${ui.chessMsgType || "err"}" role="status">${esc(ui.chessMsg)}</p>` : ""}
+        <div class="ch-moves-box">
+          <div class="ch-moves-head"><b>Riwayat langkah</b><span>${moves.length} ply</span></div>
+          <div class="ch-moves-list" id="chMovesList">
+            ${pairs.length ? pairs.map(([no, w, b]) => `<div class="ch-mv-row"><span>${no}.</span><b>${esc(w)}</b><b>${esc(b)}</b></div>`).join("") : `<p class="hint">Belum ada langkah. Putih jalan duluan.</p>`}
+          </div>
+        </div>
+        ${active.status === "active" && myCol ? `<div class="ch-actions">
+          <button type="button" class="btn secondary inline" data-chact="draw_offer" ${active.drawOffer === myCol || ui.chessBusy ? "disabled" : ""}>Tawar seri</button>
+          <button type="button" class="btn secondary inline" data-act="chResign" ${ui.chessBusy ? "disabled" : ""}>Menyerah</button>
+        </div>` : ""}
+        ${active.status === "finished" && myCol ? `<button type="button" class="btn" data-act="chRematch">Tantang ulang ${esc(whoShort(active.white === meU ? active.black : active.white))}</button>` : ""}
+      </div>
+    </div>`;
+  }
+
+  // Tampilan Lobi Catur Online
+  const oppSel = f.chOpp || (players[0] && players[0].username) || "";
+  const colSel = f.chCol || "random";
+  const openGames = games.filter((g) => g.status !== "finished");
+  const doneGames = games.filter((g) => g.status === "finished");
+  const gameRow = (g) => {
+    const mine = g.white === meU || g.black === meU;
+    const incoming = g.status === "pending" && mine && g.challenger !== meU;
+    const myTurn = g.status === "active" && (g.turn === "w" ? g.white : g.black) === meU;
+    let badge = "";
+    if (g.status === "pending") badge = incoming ? '<span class="pill wait">Tantangan masuk</span>' : '<span class="pill hold">Menunggu</span>';
+    else if (g.status === "active") badge = myTurn ? '<span class="pill done">Giliranmu</span>' : mine ? '<span class="pill prog">Giliran lawan</span>' : '<span class="pill wait">Berlangsung</span>';
+    else {
+      const txt = g.winner === "draw" ? "Seri" : `${whoShort(g.winner === "w" ? g.white : g.black)} menang`;
+      badge = `<span class="pill pending">${esc(txt)}</span>`;
+    }
+    return `<li class="ch-game-item${myTurn || incoming ? " hi" : ""}">
+      <div class="ch-game-vs">
+        ${avatar(g.white, "sm", whoShort(g.white))}
+        <div class="ch-game-names">
+          <b>${esc(whoShort(g.white))} <small>(Putih)</small> vs ${esc(whoShort(g.black))} <small>(Hitam)</small></b>
+          <small>${g.moves.length ? `${g.moves.length} langkah · ` : ""}${g.reason ? `${esc(g.reason)} · ` : ""}${esc(ago(g.updatedAt))}</small>
+        </div>
+        ${badge}
+      </div>
+      <div class="ch-game-btns">
+        ${incoming ? `<button type="button" class="btn inline" data-chresp-id="${esc(g.id)}" data-chresp-v="1">Terima</button><button type="button" class="btn secondary inline" data-chresp-id="${esc(g.id)}" data-chresp-v="0">Tolak</button>` : `<button type="button" class="btn ${myTurn ? "" : "secondary"} inline" data-chopen="${esc(g.id)}">${g.status === "finished" ? "Lihat papan" : mine ? "Main" : "Tonton"}</button>`}
+      </div>
+    </li>`;
+  };
+
+  return `<div class="ch-lobby">
+    <div class="ch-create">
+      <div>
+        <h2>Catur Online Tim AAB</h2>
+        <p class="hint">Tantang anggota tim langsung dari aplikasi. Lawan akan mendapat notifikasi di lonceng.</p>
+      </div>
+      <div class="ch-create-row">
+        <label class="ch-lbl" for="chOpp"><span>Lawan</span>
+          <select id="chOpp">${players.map((p) => `<option value="${esc(p.username)}" ${oppSel === p.username ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
+        </label>
+        <div class="seg acc-seg" role="group" aria-label="Pilih warna bidak">
+          ${[["random", "Acak"], ["w", "Putih"], ["b", "Hitam"]].map(([k, l]) => `<button type="button" data-chcol="${k}" aria-pressed="${colSel === k}">${l}</button>`).join("")}
+        </div>
+        <button type="button" class="btn inline" data-act="chCreate" ${!players.length || ui.chessBusy ? "disabled" : ""}>${ui.chessBusy ? "Mengirim…" : "Tantang main"}</button>
+      </div>
+      ${ui.chessMsg ? `<p class="msg ${ui.chessMsgType || "err"}" role="status">${esc(ui.chessMsg)}</p>` : ""}
+    </div>
+    <div class="ch-lists">
+      <div>
+        <h3>Pertandingan aktif & tantangan (${openGames.length})</h3>
+        ${openGames.length ? `<ul class="ch-list">${openGames.map(gameRow).join("")}</ul>` : `<p class="hint">Belum ada pertandingan aktif. Mulai tantang teman di atas!</p>`}
+      </div>
+      ${doneGames.length ? `<div>
+        <h3>Riwayat terakhir (${doneGames.length})</h3>
+        <ul class="ch-list">${doneGames.map(gameRow).join("")}</ul>
+      </div>` : ""}
+    </div>
+  </div>`;
+}
+
+function bindChess() {
+  if (!ui.chess && !ui.chessLoading) {
+    ui.chessLoading = true;
+    loadChess().finally(() => { ui.chessLoading = false; });
+  }
+  const pollMs = ui.chessId ? 3000 : 7000;
+  GAME_RT.timer = setInterval(() => {
+    if (document.visibilityState === "visible" && currentPage() === "games" && (ui.gameTab || "chess") === "chess" && !ui.chessBusy) {
+      loadChess({ silent: true });
+    }
+  }, pollMs);
+
+  on("chRetry", () => { ui.chessErr = ""; loadChess(); });
+  on("chLobby", () => { ui.chessId = ""; ui.chessSel = -1; ui.chessPromo = null; ui.chessFlip = undefined; ui.chessMsg = ""; render(); });
+  on("chFlip", () => {
+    const g = ((ui.chess && ui.chess.games) || []).find((x) => x.id === ui.chessId);
+    const meU = (ui.settings.user && ui.settings.user.username) || "";
+    const cur = ui.chessFlip !== undefined ? ui.chessFlip : (g && g.black === meU);
+    ui.chessFlip = !cur;
+    render();
+  });
+  const oppEl = $("chOpp");
+  if (oppEl) oppEl.addEventListener("change", () => { ui.form.chOpp = oppEl.value; });
+  document.querySelectorAll("[data-chcol]").forEach((b) => b.addEventListener("click", () => { ui.form.chCol = b.dataset.chcol; render(); }));
+
+  on("chCreate", async () => {
+    const opp = ($("chOpp") && $("chOpp").value) || ui.form.chOpp || "";
+    if (!opp) return;
+    ui.chessBusy = true; ui.chessMsg = ""; render();
+    try {
+      const r = await api("/api/v17/chess/create", { opponent: opp, color: ui.form.chCol || "random" });
+      ui.chess = { ...ui.chess, games: r.games, updatedAt: r.updatedAt };
+      ui.chessId = r.game.id;
+      ui.chessFlip = undefined; ui.chessSel = -1; ui.chessPromo = null;
+      ui.chessMsg = "Tantangan terkirim! Lawan sudah mendapat notifikasi."; ui.chessMsgType = "ok";
+    } catch (e) { ui.chessMsg = e.message; ui.chessMsgType = "err"; }
+    ui.chessBusy = false; render();
+  });
+
+  document.querySelectorAll("[data-chopen]").forEach((b) => b.addEventListener("click", () => {
+    ui.chessId = b.dataset.chopen; ui.chessSel = -1; ui.chessPromo = null; ui.chessFlip = undefined; ui.chessMsg = ""; render();
+  }));
+
+  const doRespond = async (id, accept) => {
+    ui.chessBusy = true; ui.chessMsg = ""; render();
+    try {
+      const r = await api("/api/v17/chess/respond", { id, accept });
+      ui.chess = { ...ui.chess, games: r.games, updatedAt: r.updatedAt };
+      ui.chessId = accept && r.game ? r.game.id : "";
+      ui.chessFlip = undefined; ui.chessSel = -1; ui.chessPromo = null;
+    } catch (e) { ui.chessMsg = e.message; ui.chessMsgType = "err"; }
+    ui.chessBusy = false; render();
+  };
+  document.querySelectorAll("[data-chresp]").forEach((b) => b.addEventListener("click", () => doRespond(ui.chessId, b.dataset.chresp === "1")));
+  document.querySelectorAll("[data-chresp-id]").forEach((b) => b.addEventListener("click", () => doRespond(b.dataset.chrespId, b.dataset.chrespV === "1")));
+
+  const sendMove = async (fromIdx, toIdx, promo = "") => {
+    ui.chessBusy = true; ui.chessMsg = ""; ui.chessSel = -1; ui.chessPromo = null; render();
+    try {
+      const r = await api("/api/v17/chess/move", { id: ui.chessId, from: chSqName(fromIdx), to: chSqName(toIdx), promo });
+      ui.chess = { ...ui.chess, games: r.games, updatedAt: r.updatedAt };
+    } catch (e) { ui.chessMsg = e.message; ui.chessMsgType = "err"; }
+    ui.chessBusy = false; render();
+  };
+
+  const active = ((ui.chess && ui.chess.games) || []).find((x) => x.id === ui.chessId);
+  const meU = (ui.settings.user && ui.settings.user.username) || "";
+  if (active && active.status === "active") {
+    const myCol = active.white === meU ? "w" : active.black === meU ? "b" : "";
+    const myTurn = myCol && active.turn === myCol;
+    const parsed = chClientParse(active.fen);
+    const legal = myTurn ? chClientLegal(active.fen) : [];
+    document.querySelectorAll("[data-chsq]").forEach((b) => b.addEventListener("click", () => {
+      if (!myTurn || ui.chessBusy) return;
+      const idx = Number(b.dataset.chsq);
+      const p = parsed.b[idx];
+      const pCol = !p ? "" : p === p.toUpperCase() ? "w" : "b";
+      if (typeof ui.chessSel === "number" && ui.chessSel >= 0) {
+        const mv = legal.find((m) => m.from === ui.chessSel && m.to === idx);
+        if (mv) {
+          if (mv.promo) { ui.chessPromo = { from: mv.from, to: mv.to }; render(); return; }
+          sendMove(mv.from, mv.to);
+          return;
+        }
+      }
+      if (pCol === myCol) {
+        ui.chessSel = ui.chessSel === idx ? -1 : idx;
+        ui.chessPromo = null;
+        render();
+      } else if (ui.chessSel >= 0) {
+        ui.chessSel = -1; ui.chessPromo = null; render();
+      }
+    }));
+  }
+  document.querySelectorAll("[data-chpromo]").forEach((b) => b.addEventListener("click", () => {
+    if (ui.chessPromo) sendMove(ui.chessPromo.from, ui.chessPromo.to, b.dataset.chpromo);
+  }));
+  on("chPromoCancel", () => { ui.chessPromo = null; render(); });
+
+  const doAction = async (action) => {
+    ui.chessBusy = true; ui.chessMsg = ""; render();
+    try {
+      const r = await api("/api/v17/chess/action", { id: ui.chessId, action });
+      ui.chess = { ...ui.chess, games: r.games, updatedAt: r.updatedAt };
+    } catch (e) { ui.chessMsg = e.message; ui.chessMsgType = "err"; }
+    ui.chessBusy = false; render();
+  };
+  document.querySelectorAll("[data-chact]").forEach((b) => b.addEventListener("click", () => doAction(b.dataset.chact)));
+  const resBtn = document.querySelector('[data-act="chResign"]');
+  if (resBtn) resBtn.addEventListener("click", () => { if (confirmInline(resBtn, "Yakin menyerah?")) doAction("resign"); });
+  on("chRematch", async () => {
+    if (!active) return;
+    const opp = active.white === meU ? active.black : active.white;
+    ui.chessBusy = true; ui.chessMsg = ""; render();
+    try {
+      const r = await api("/api/v17/chess/create", { opponent: opp, color: active.white === meU ? "b" : "w" });
+      ui.chess = { ...ui.chess, games: r.games, updatedAt: r.updatedAt };
+      ui.chessId = r.game.id; ui.chessFlip = undefined; ui.chessSel = -1;
+      ui.chessMsg = "Tantangan ulang terkirim!"; ui.chessMsgType = "ok";
+    } catch (e) { ui.chessMsg = e.message; ui.chessMsgType = "err"; }
+    ui.chessBusy = false; render();
+  });
+  const ml = $("chMovesList");
+  if (ml) ml.scrollTop = ml.scrollHeight;
 }
 
 function initRunnerGame() {

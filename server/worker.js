@@ -118,6 +118,12 @@ export default {
         "GET /api/v17/lead-notes": ["lead", () => leadNotesList(env, url)],
         "POST /api/v17/lead-notes/save": ["lead", () => leadNoteSave(env, body)],
         "POST /api/v17/lead-notes/delete": ["lead", () => leadNoteDelete(env, body)],
+        // v1.9: Catur online antar pengguna
+        "GET /api/v17/chess": ["all", () => chessState(env)],
+        "POST /api/v17/chess/create": ["all", () => chessCreate(env, body, me)],
+        "POST /api/v17/chess/respond": ["all", () => chessRespond(env, body, me)],
+        "POST /api/v17/chess/move": ["all", () => chessMove(env, body, me)],
+        "POST /api/v17/chess/action": ["all", () => chessAction(env, body, me)],
       };
       const entry = R[route];
       if (!entry) return cors(json({ ok: false, error: "Alamat tidak dikenal." }, 404));
@@ -2773,6 +2779,408 @@ async function nextEmptyRow(env, cfg, keyCol) {
   });
   if (lastFilled + 1 > LAST_ROW) throw fail("Blok sudah penuh sampai baris 300.");
   return lastFilled + 1;
+}
+
+// ===================== v1.9: Catur online antar pengguna =====================
+const CHESS_START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+const CHESS_KEY = "v18:chess";
+const CHESS_MAX_GAMES = 12;
+
+const chColor = (p) => (!p ? "" : p === p.toUpperCase() ? "w" : "b");
+const chOther = (c) => (c === "w" ? "b" : "w");
+const chSqToIdx = (sq) => {
+  if (!/^[a-h][1-8]$/.test(sq || "")) return -1;
+  return (8 - Number(sq[1])) * 8 + (sq.charCodeAt(0) - 97);
+};
+const chIdxToSq = (i) => String.fromCharCode(97 + (i % 8)) + String(8 - Math.floor(i / 8));
+
+function chParseFen(fen) {
+  const parts = String(fen || CHESS_START).trim().split(/\s+/);
+  const rows = (parts[0] || "").split("/");
+  const b = Array(64).fill("");
+  for (let r = 0; r < 8; r++) {
+    let c = 0;
+    for (const ch of rows[r] || "") {
+      if (/[1-8]/.test(ch)) c += Number(ch);
+      else if (c < 8) b[r * 8 + c++] = ch;
+    }
+  }
+  return {
+    b,
+    turn: parts[1] === "b" ? "b" : "w",
+    castle: parts[2] && parts[2] !== "-" ? parts[2] : "",
+    ep: parts[3] && parts[3] !== "-" ? chSqToIdx(parts[3]) : -1,
+    half: Number(parts[4]) || 0,
+    full: Number(parts[5]) || 1,
+  };
+}
+function chToFen(st) {
+  const rows = [];
+  for (let r = 0; r < 8; r++) {
+    let s = "", emp = 0;
+    for (let c = 0; c < 8; c++) {
+      const p = st.b[r * 8 + c];
+      if (!p) emp++;
+      else { if (emp) { s += emp; emp = 0; } s += p; }
+    }
+    if (emp) s += emp;
+    rows.push(s);
+  }
+  return `${rows.join("/")} ${st.turn} ${st.castle || "-"} ${st.ep >= 0 ? chIdxToSq(st.ep) : "-"} ${st.half} ${st.full}`;
+}
+function chAttacked(b, sq, by) {
+  const r = Math.floor(sq / 8), c = sq % 8;
+  // Pion
+  const pr = by === "w" ? r + 1 : r - 1;
+  const pawn = by === "w" ? "P" : "p";
+  if (pr >= 0 && pr < 8) {
+    if (c > 0 && b[pr * 8 + c - 1] === pawn) return true;
+    if (c < 7 && b[pr * 8 + c + 1] === pawn) return true;
+  }
+  // Kuda
+  const kn = by === "w" ? "N" : "n";
+  for (const [dr, dc] of [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]]) {
+    const nr = r + dr, nc = c + dc;
+    if (nr >= 0 && nr < 8 && nc >= 0 && nc < 8 && b[nr * 8 + nc] === kn) return true;
+  }
+  // Raja
+  const kg = by === "w" ? "K" : "k";
+  for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+    if (!dr && !dc) continue;
+    const nr = r + dr, nc = c + dc;
+    if (nr >= 0 && nr < 8 && nc >= 0 && nc < 8 && b[nr * 8 + nc] === kg) return true;
+  }
+  // Gajah / Menteri (diagonal)
+  const bi = by === "w" ? "B" : "b", qu = by === "w" ? "Q" : "q", rk = by === "w" ? "R" : "r";
+  for (const [dr, dc] of [[-1,-1],[-1,1],[1,-1],[1,1]]) {
+    for (let nr = r + dr, nc = c + dc; nr >= 0 && nr < 8 && nc >= 0 && nc < 8; nr += dr, nc += dc) {
+      const p = b[nr * 8 + nc];
+      if (!p) continue;
+      if (p === bi || p === qu) return true;
+      break;
+    }
+  }
+  // Benteng / Menteri (lurus)
+  for (const [dr, dc] of [[-1,0],[1,0],[0,-1],[0,1]]) {
+    for (let nr = r + dr, nc = c + dc; nr >= 0 && nr < 8 && nc >= 0 && nc < 8; nr += dr, nc += dc) {
+      const p = b[nr * 8 + nc];
+      if (!p) continue;
+      if (p === rk || p === qu) return true;
+      break;
+    }
+  }
+  return false;
+}
+function chKingSq(b, color) {
+  return b.indexOf(color === "w" ? "K" : "k");
+}
+function chApplyRaw(st, mv) {
+  const b = st.b.slice();
+  const p = b[mv.from];
+  const color = chColor(p);
+  const type = p.toLowerCase();
+  let captured = b[mv.to] || "";
+  b[mv.from] = "";
+  if (mv.epCapture >= 0) {
+    captured = b[mv.epCapture];
+    b[mv.epCapture] = "";
+  }
+  b[mv.to] = mv.promo ? (color === "w" ? mv.promo.toUpperCase() : mv.promo.toLowerCase()) : p;
+  if (mv.castle === "K") { b[63] = ""; b[61] = "R"; }
+  else if (mv.castle === "Q") { b[56] = ""; b[59] = "R"; }
+  else if (mv.castle === "k") { b[7] = ""; b[5] = "r"; }
+  else if (mv.castle === "q") { b[0] = ""; b[3] = "r"; }
+  let castle = st.castle;
+  if (type === "k") castle = castle.replace(color === "w" ? /[KQ]/g : /[kq]/g, "");
+  if (mv.from === 63 || mv.to === 63) castle = castle.replace("K", "");
+  if (mv.from === 56 || mv.to === 56) castle = castle.replace("Q", "");
+  if (mv.from === 7 || mv.to === 7) castle = castle.replace("k", "");
+  if (mv.from === 0 || mv.to === 0) castle = castle.replace("q", "");
+  const ep = type === "p" && Math.abs(mv.to - mv.from) === 16 ? (mv.from + mv.to) / 2 : -1;
+  return {
+    b,
+    turn: chOther(color),
+    castle,
+    ep,
+    half: type === "p" || captured ? 0 : st.half + 1,
+    full: color === "b" ? st.full + 1 : st.full,
+    captured,
+  };
+}
+function chLegalMoves(st) {
+  const b = st.b, turn = st.turn, opp = chOther(turn), moves = [];
+  const pushIfLegal = (mv) => {
+    const next = chApplyRaw(st, mv);
+    const ksq = chKingSq(next.b, turn);
+    if (ksq >= 0 && !chAttacked(next.b, ksq, opp)) moves.push(mv);
+  };
+  for (let i = 0; i < 64; i++) {
+    const p = b[i];
+    if (!p || chColor(p) !== turn) continue;
+    const r = Math.floor(i / 8), c = i % 8, t = p.toLowerCase();
+    if (t === "p") {
+      const dir = turn === "w" ? -1 : 1;
+      const startR = turn === "w" ? 6 : 1;
+      const promoR = turn === "w" ? 0 : 7;
+      const r1 = r + dir;
+      if (r1 >= 0 && r1 < 8) {
+        const to1 = r1 * 8 + c;
+        if (!b[to1]) {
+          if (r1 === promoR) for (const pr of ["q", "r", "b", "n"]) pushIfLegal({ from: i, to: to1, promo: pr, epCapture: -1 });
+          else {
+            pushIfLegal({ from: i, to: to1, epCapture: -1 });
+            const r2 = r + dir * 2, to2 = r2 * 8 + c;
+            if (r === startR && !b[to2]) pushIfLegal({ from: i, to: to2, epCapture: -1 });
+          }
+        }
+        for (const dc of [-1, 1]) {
+          const nc = c + dc;
+          if (nc < 0 || nc > 7) continue;
+          const to = r1 * 8 + nc;
+          if (b[to] && chColor(b[to]) === opp) {
+            if (r1 === promoR) for (const pr of ["q", "r", "b", "n"]) pushIfLegal({ from: i, to, promo: pr, epCapture: -1 });
+            else pushIfLegal({ from: i, to, epCapture: -1 });
+          } else if (to === st.ep) {
+            pushIfLegal({ from: i, to, epCapture: r * 8 + nc });
+          }
+        }
+      }
+    } else if (t === "n") {
+      for (const [dr, dc] of [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]]) {
+        const nr = r + dr, nc = c + dc;
+        if (nr < 0 || nr > 7 || nc < 0 || nc > 7) continue;
+        const to = nr * 8 + nc;
+        if (!b[to] || chColor(b[to]) === opp) pushIfLegal({ from: i, to, epCapture: -1 });
+      }
+    } else if (t === "k") {
+      for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+        if (!dr && !dc) continue;
+        const nr = r + dr, nc = c + dc;
+        if (nr < 0 || nr > 7 || nc < 0 || nc > 7) continue;
+        const to = nr * 8 + nc;
+        if (!b[to] || chColor(b[to]) === opp) pushIfLegal({ from: i, to, epCapture: -1 });
+      }
+      // Rokade
+      if (turn === "w" && i === 60 && !chAttacked(b, 60, "b")) {
+        if (st.castle.includes("K") && b[63] === "R" && !b[61] && !b[62] && !chAttacked(b, 61, "b") && !chAttacked(b, 62, "b")) pushIfLegal({ from: 60, to: 62, castle: "K", epCapture: -1 });
+        if (st.castle.includes("Q") && b[56] === "R" && !b[59] && !b[58] && !b[57] && !chAttacked(b, 59, "b") && !chAttacked(b, 58, "b")) pushIfLegal({ from: 60, to: 58, castle: "Q", epCapture: -1 });
+      }
+      if (turn === "b" && i === 4 && !chAttacked(b, 4, "w")) {
+        if (st.castle.includes("k") && b[7] === "r" && !b[5] && !b[6] && !chAttacked(b, 5, "w") && !chAttacked(b, 6, "w")) pushIfLegal({ from: 4, to: 6, castle: "k", epCapture: -1 });
+        if (st.castle.includes("q") && b[0] === "r" && !b[3] && !b[2] && !b[1] && !chAttacked(b, 3, "w") && !chAttacked(b, 2, "w")) pushIfLegal({ from: 4, to: 2, castle: "q", epCapture: -1 });
+      }
+    } else {
+      const dirs = t === "b" ? [[-1,-1],[-1,1],[1,-1],[1,1]] : t === "r" ? [[-1,0],[1,0],[0,-1],[0,1]] : [[-1,-1],[-1,1],[1,-1],[1,1],[-1,0],[1,0],[0,-1],[0,1]];
+      for (const [dr, dc] of dirs) {
+        for (let nr = r + dr, nc = c + dc; nr >= 0 && nr < 8 && nc >= 0 && nc < 8; nr += dr, nc += dc) {
+          const to = nr * 8 + nc;
+          if (!b[to]) pushIfLegal({ from: i, to, epCapture: -1 });
+          else { if (chColor(b[to]) === opp) pushIfLegal({ from: i, to, epCapture: -1 }); break; }
+        }
+      }
+    }
+  }
+  return moves;
+}
+function chInsufficient(b) {
+  const minors = [];
+  for (const p of b) {
+    if (!p || p === "K" || p === "k") continue;
+    const t = p.toLowerCase();
+    if (t === "p" || t === "r" || t === "q") return false;
+    minors.push(t);
+  }
+  return minors.length <= 1;
+}
+export function chessApplyMove(fen, fromSq, toSq, promo = "") {
+  const st = chParseFen(fen);
+  const from = chSqToIdx(fromSq), to = chSqToIdx(toSq);
+  if (from < 0 || to < 0) throw fail("Kotak catur tidak valid.");
+  const legal = chLegalMoves(st);
+  const wantPromo = clean(promo).toLowerCase();
+  const cands = legal.filter((m) => m.from === from && m.to === to);
+  if (!cands.length) throw fail("Langkah tidak sah menurut aturan catur.");
+  const mv = cands.length === 1 ? cands[0] : (cands.find((m) => m.promo === (wantPromo || "q")) || cands[0]);
+  const piece = st.b[mv.from];
+  const next = chApplyRaw(st, mv);
+  const oppLegal = chLegalMoves(next);
+  const oppKing = chKingSq(next.b, next.turn);
+  const inCheck = oppKing >= 0 && chAttacked(next.b, oppKing, st.turn);
+  const checkmate = !oppLegal.length && inCheck;
+  const stalemate = !oppLegal.length && !inCheck;
+  const draw50 = next.half >= 100;
+  const drawInsuff = chInsufficient(next.b);
+
+  // Notasi SAN ringkas
+  let san = "";
+  if (mv.castle === "K" || mv.castle === "k") san = "O-O";
+  else if (mv.castle === "Q" || mv.castle === "q") san = "O-O-O";
+  else {
+    const t = piece.toLowerCase();
+    const cap = Boolean(next.captured);
+    if (t === "p") san = (cap ? fromSq[0] + "x" : "") + toSq + (mv.promo ? "=" + mv.promo.toUpperCase() : "");
+    else {
+      const same = legal.filter((m) => m.to === mv.to && m.from !== mv.from && st.b[m.from] === piece);
+      let dis = "";
+      if (same.length) {
+        const sameFile = same.some((m) => m.from % 8 === mv.from % 8);
+        const sameRank = same.some((m) => Math.floor(m.from / 8) === Math.floor(mv.from / 8));
+        dis = !sameFile ? fromSq[0] : !sameRank ? fromSq[1] : fromSq;
+      }
+      san = t.toUpperCase() + dis + (cap ? "x" : "") + toSq;
+    }
+  }
+  if (checkmate) san += "#";
+  else if (inCheck) san += "+";
+
+  return {
+    fen: chToFen(next),
+    turn: next.turn,
+    san,
+    captured: next.captured,
+    check: inCheck,
+    over: checkmate || stalemate || draw50 || drawInsuff,
+    winner: checkmate ? st.turn : (stalemate || draw50 || drawInsuff) ? "draw" : null,
+    reason: checkmate ? "skakmat" : stalemate ? "pat (stalemate)" : draw50 ? "aturan 50 langkah" : drawInsuff ? "materi tidak cukup" : "",
+  };
+}
+
+async function chessLoad(env) {
+  return (await env.STORE.get(CHESS_KEY, "json")) || { games: [], updatedAt: "" };
+}
+async function chessSave(env, games) {
+  // Pertahankan semua game aktif/pending + riwayat terbaru hingga CHESS_MAX_GAMES.
+  const open = games.filter((g) => g.status !== "finished").sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+  const done = games.filter((g) => g.status === "finished").sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+  const keep = [...open, ...done].slice(0, CHESS_MAX_GAMES);
+  const next = { games: keep, updatedAt: new Date().toISOString() };
+  await env.STORE.put(CHESS_KEY, JSON.stringify(next));
+  return next;
+}
+async function chessState(env) {
+  const [box, accs] = await Promise.all([chessLoad(env), getAccounts(env)]);
+  const players = Object.values(accs)
+    .filter((a) => a.active !== false)
+    .map((a) => ({ username: a.username, name: MEMBERS[a.member]?.name || a.username, member: a.member }));
+  return { ok: true, games: box.games || [], players, updatedAt: box.updatedAt || "" };
+}
+async function chessCreate(env, body, me) {
+  const opp = clean(body.opponent).toLowerCase();
+  if (!opp || opp === me.username) throw fail("Pilih lawan dari anggota tim lain.");
+  const accs = await getAccounts(env);
+  if (!accs[opp] || accs[opp].active === false) throw fail("Akun lawan tidak ditemukan atau tidak aktif.");
+  const box = await chessLoad(env);
+  const games = box.games || [];
+  const dup = games.find((g) => g.status !== "finished" && ((g.white === me.username && g.black === opp) || (g.white === opp && g.black === me.username)));
+  if (dup) throw fail("Masih ada pertandingan atau tantangan aktif dengan pemain ini.");
+  const pref = clean(body.color).toLowerCase();
+  const meWhite = pref === "w" ? true : pref === "b" ? false : Math.random() < 0.5;
+  const now = new Date().toISOString();
+  const game = {
+    id: `ch_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    status: "pending",
+    challenger: me.username,
+    white: meWhite ? me.username : opp,
+    black: meWhite ? opp : me.username,
+    fen: CHESS_START,
+    turn: "w",
+    moves: [],
+    captured: { w: [], b: [] },
+    lastMove: null,
+    check: false,
+    drawOffer: null,
+    winner: null,
+    reason: "",
+    createdAt: now,
+    updatedAt: now,
+  };
+  const saved = await chessSave(env, [game, ...games]);
+  await notify(env, opp, { type: "chess", by: me.username, gameId: game.id, text: "mengajak tanding catur online" }).catch(() => {});
+  return { ok: true, game, games: saved.games, updatedAt: saved.updatedAt };
+}
+async function chessRespond(env, body, me) {
+  const id = clean(body.id);
+  const accept = Boolean(body.accept);
+  const box = await chessLoad(env);
+  const games = box.games || [];
+  const g = games.find((x) => x.id === id);
+  if (!g || g.status !== "pending") throw fail("Tantangan sudah tidak berlaku.", 409);
+  const inGame = g.white === me.username || g.black === me.username;
+  if (!inGame) throw fail("Bukan pertandingan kamu.", 403);
+  if (accept && g.challenger === me.username) throw fail("Menunggu lawan menerima tantangan.");
+  let nextGames;
+  if (accept) {
+    g.status = "active";
+    g.updatedAt = new Date().toISOString();
+    nextGames = games;
+  } else {
+    nextGames = games.filter((x) => x.id !== id);
+  }
+  const saved = await chessSave(env, nextGames);
+  return { ok: true, game: accept ? g : null, games: saved.games, updatedAt: saved.updatedAt };
+}
+async function chessMove(env, body, me) {
+  const id = clean(body.id);
+  const from = clean(body.from).toLowerCase();
+  const to = clean(body.to).toLowerCase();
+  const promo = clean(body.promo).toLowerCase();
+  const box = await chessLoad(env);
+  const games = box.games || [];
+  const g = games.find((x) => x.id === id);
+  if (!g || g.status !== "active") throw fail("Pertandingan tidak aktif.", 409);
+  const mover = g.turn === "w" ? g.white : g.black;
+  if (mover !== me.username) throw fail("Bukan giliran kamu.", 403);
+  const res = chessApplyMove(g.fen, from, to, promo);
+  const prevTurn = g.turn;
+  g.fen = res.fen;
+  g.turn = res.turn;
+  g.moves = [...(g.moves || []), res.san];
+  g.lastMove = { from, to };
+  g.check = res.check;
+  g.drawOffer = null;
+  if (res.captured) {
+    g.captured = g.captured || { w: [], b: [] };
+    g.captured[prevTurn] = [...(g.captured[prevTurn] || []), res.captured];
+  }
+  if (res.over) {
+    g.status = "finished";
+    g.winner = res.winner;
+    g.reason = res.reason;
+  }
+  g.updatedAt = new Date().toISOString();
+  const saved = await chessSave(env, games);
+  return { ok: true, game: g, games: saved.games, updatedAt: saved.updatedAt };
+}
+async function chessAction(env, body, me) {
+  const id = clean(body.id);
+  const action = clean(body.action);
+  const box = await chessLoad(env);
+  const games = box.games || [];
+  const g = games.find((x) => x.id === id);
+  if (!g || g.status !== "active") throw fail("Pertandingan tidak aktif.", 409);
+  const myCol = g.white === me.username ? "w" : g.black === me.username ? "b" : "";
+  if (!myCol) throw fail("Kamu hanya menonton pertandingan ini.", 403);
+  if (action === "resign") {
+    g.status = "finished";
+    g.winner = chOther(myCol);
+    g.reason = "menyerah";
+    g.drawOffer = null;
+  } else if (action === "draw_offer") {
+    g.drawOffer = myCol;
+  } else if (action === "draw_accept") {
+    if (!g.drawOffer || g.drawOffer === myCol) throw fail("Tidak ada tawaran seri dari lawan.");
+    g.status = "finished";
+    g.winner = "draw";
+    g.reason = "sepakat seri";
+    g.drawOffer = null;
+  } else if (action === "draw_decline") {
+    g.drawOffer = null;
+  } else {
+    throw fail("Aksi tidak dikenal.");
+  }
+  g.updatedAt = new Date().toISOString();
+  const saved = await chessSave(env, games);
+  return { ok: true, game: g, games: saved.games, updatedAt: saved.updatedAt };
 }
 
 export function parseSpreadsheetToken(url) {

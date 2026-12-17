@@ -1,5 +1,5 @@
 // Uji server dengan Lark tiruan (tidak memanggil Lark asli).
-import worker, { parseRequests, shortcode, normalizeContent, parseSpreadsheetToken, parseWikiToken, colIndex, normDate, parseKpi, parseLatestYml } from "../worker.js";
+import worker, { parseRequests, shortcode, normalizeContent, parseSpreadsheetToken, parseWikiToken, colIndex, normDate, parseKpi, parseLatestYml, chessApplyMove } from "../worker.js";
 import assert from "node:assert/strict";
 
 const SHEET = "PSUosgLcFh58JftjSZclS4FwgLe";
@@ -1065,6 +1065,76 @@ assert.equal(r.data.versions.find((x) => x.username === "aqil").version, "1.5.2"
   const vNoScope = await call("POST", "/api/v17/setup/validate", { larkUrl: "https://ksgffdqboz2b.sg.larksuite.com/wiki/WIKI_NOSCOPE" });
   assert.equal(vNoScope.data.lark.status, "error");
   assert.match(vNoScope.data.lark.message, /wiki:wiki:readonly/);
+}
+
+// 27. v1.9: Catur online antar pengguna (aturan lengkap + API)
+{
+  // Unit aturan: rokade, en passant, promosi
+  const c1 = chessApplyMove("r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 1", "e1", "g1");
+  assert.equal(c1.san, "O-O");
+  assert.match(c1.fen, /R4RK1 b kq/);
+  const ep1 = chessApplyMove("rnbqkbnr/ppp1pppp/8/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 3", "e5", "d6");
+  assert.equal(ep1.san, "exd6");
+  assert.equal(ep1.captured, "p");
+  const pr1 = chessApplyMove("4k3/P7/8/8/8/8/8/4K3 w - - 0 1", "a7", "a8", "q");
+  assert.equal(pr1.san, "a8=Q+");
+  assert.equal(pr1.check, true);
+
+  // Alur online: Ray tantang Zahra -> notif masuk -> Zahra terima -> Skakmat 4 langkah
+  let cr = await call("POST", "/api/v17/chess/create", { opponent: "zahra", color: "w" });
+  assert.equal(cr.status, 200, JSON.stringify(cr.data));
+  const gid = cr.data.game.id;
+  assert.equal(cr.data.game.status, "pending");
+  assert.equal(cr.data.game.white, "ray");
+  assert.equal(cr.data.game.black, "zahra");
+  // Tidak boleh duplikat tantangan
+  assert.equal((await call("POST", "/api/v17/chess/create", { opponent: "zahra", color: "b" })).status, 400);
+  // Zahra dapat notifikasi
+  const zn = (await call("GET", "/api/notif", null, T.zahra)).data.items || [];
+  assert.ok(zn.some((n) => n.type === "chess" && n.gameId === gid));
+  // Ray tidak bisa terima tantangannya sendiri
+  assert.equal((await call("POST", "/api/v17/chess/respond", { id: gid, accept: true })).status, 400);
+  // Zahra terima
+  let ac = await call("POST", "/api/v17/chess/respond", { id: gid, accept: true }, T.zahra);
+  assert.equal(ac.status, 200);
+  assert.equal(ac.data.game.status, "active");
+  // Salah giliran & langkah ilegal ditolak
+  assert.equal((await call("POST", "/api/v17/chess/move", { id: gid, from: "e7", to: "e5" }, T.zahra)).status, 403);
+  assert.equal((await call("POST", "/api/v17/chess/move", { id: gid, from: "e2", to: "e5" })).status, 400);
+  // Scholar's mate
+  const seq = [
+    [TOK, "e2", "e4"], [T.zahra, "e7", "e5"],
+    [TOK, "d1", "h5"], [T.zahra, "b8", "c6"],
+    [TOK, "f1", "c4"], [T.zahra, "g8", "f6"],
+    [TOK, "h5", "f7"],
+  ];
+  let lastMv;
+  for (const [tk, from, to] of seq) {
+    lastMv = await call("POST", "/api/v17/chess/move", { id: gid, from, to }, tk);
+    assert.equal(lastMv.status, 200, JSON.stringify(lastMv.data));
+  }
+  assert.equal(lastMv.data.game.status, "finished");
+  assert.equal(lastMv.data.game.winner, "w");
+  assert.equal(lastMv.data.game.reason, "skakmat");
+  assert.equal(lastMv.data.game.moves[6], "Qxf7#");
+
+  // Tawar seri & menyerah + penonton ditolak
+  const cr2 = await call("POST", "/api/v17/chess/create", { opponent: "aqil", color: "b" });
+  const gid2 = cr2.data.game.id;
+  await call("POST", "/api/v17/chess/respond", { id: gid2, accept: true }, T.aqil);
+  assert.equal((await call("POST", "/api/v17/chess/action", { id: gid2, action: "resign" }, T.zahra)).status, 403);
+  await call("POST", "/api/v17/chess/action", { id: gid2, action: "draw_offer" }, T.aqil);
+  const da = await call("POST", "/api/v17/chess/action", { id: gid2, action: "draw_accept" }, TOK);
+  assert.equal(da.status, 200);
+  assert.equal(da.data.game.status, "finished");
+  assert.equal(da.data.game.winner, "draw");
+  assert.equal(da.data.game.reason, "sepakat seri");
+  // GET /api/v17/chess tidak menulis KV
+  const wBefore = kvWrites();
+  const st = await call("GET", "/api/v17/chess", null, T.zahra);
+  assert.equal(st.status, 200);
+  assert.equal(kvWrites(), wBefore, "GET /api/v17/chess harus 0 tulis KV");
+  assert.ok(st.data.games.length >= 2 && st.data.players.length >= 4);
 }
 
 console.log("SEMUA TES LULUS. Panggilan Lark tiruan:", calls.length);
